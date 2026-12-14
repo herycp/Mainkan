@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">DRM Streamer</string>
+    <string name="playlist_button">Playlist</string>
+    <string name="choose_channel">Pilih Channel</string>
+</resources>
