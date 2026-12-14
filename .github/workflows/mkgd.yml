@@ -9,5 +9,4 @@
           chmod +x gradlew
 
       - name: Build Debug APK
-        run: ./gradlew assembleDe
-        bug
+        run: ./gradlew assembleDebug
