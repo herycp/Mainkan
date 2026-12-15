@@ -180,16 +180,24 @@ class MainActivity : AppCompatActivity() {
     private fun syncTimeBarImmediate(positionMs: Long) {
         val exo = player ?: return
         val clampedPos = positionMs.coerceAtLeast(0L)
-        val duration = exo.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
-        val buffered = exo.bufferedPosition.coerceAtLeast(clampedPos)
 
-        binding.playerView.findViewById<TextView>(androidx.media3.ui.R.id.exo_position)?.text =
-            formatTimeMs(clampedPos)
-        binding.playerView.findViewById<TimeBar>(androidx.media3.ui.R.id.exo_progress)?.apply {
-            setPosition(clampedPos)
-            setBufferedPosition(buffered)
-            if (duration > 0L) {
-                setDuration(duration)
+        val posId = resources.getIdentifier("exo_position", "id", packageName)
+        if (posId != 0) {
+            (binding.playerView.findViewById<View>(posId) as? TextView)?.text =
+                formatTimeMs(clampedPos)
+        }
+
+        val progressId = resources.getIdentifier("exo_progress", "id", packageName)
+        if (progressId != 0) {
+            val progressView = binding.playerView.findViewById<View>(progressId) as? TimeBar
+            if (progressView != null) {
+                val duration = exo.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
+                val buffered = exo.bufferedPosition.coerceAtLeast(clampedPos)
+                progressView.setPosition(clampedPos)
+                progressView.setBufferedPosition(buffered)
+                if (duration > 0L) {
+                    progressView.setDuration(duration)
+                }
             }
         }
     }
@@ -747,10 +755,10 @@ class MainActivity : AppCompatActivity() {
     private fun buildBufferLoadControl(): DefaultLoadControl {
         return DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                15_000, // minBufferMs
-                50_000, // maxBufferMs
-                2_500,  // bufferForPlaybackMs
-                5_000   // bufferForPlaybackAfterRebufferMs
+                15_000,
+                50_000,
+                2_500,
+                5_000
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
