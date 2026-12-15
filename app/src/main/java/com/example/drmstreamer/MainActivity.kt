@@ -197,7 +197,8 @@ class MainActivity : AppCompatActivity() {
             isFastForwarding2x = false
             isScrubbingByLongPress = false
             lastLiveSeekElapsedMs = 0L
-            player?.playbackParameters = PlaybackParameters(1.0f)
+            // FIX #2: pitch 1.0f = normal (hindari chipmunk)
+            player?.playbackParameters = PlaybackParameters(1.0f, 1.0f)
             binding.tvGestureHud.visibility = View.GONE
             restorePlayerControllerTimeout()
         }
@@ -228,12 +229,25 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // FIX #1: guard seekable + pesan informatif
     private fun seekOnTheFly(targetMs: Long, showControllerAfter: Boolean) {
         val exo = player ?: return
+
+        if (!exo.isCurrentMediaItemSeekable) {
+            showGestureHud("Stream tidak mendukung seek")
+            return
+        }
+
         val duration = exo.duration.takeIf { it > 0L && it != C.TIME_UNSET }
-        val clamped = if (duration != null) targetMs.coerceIn(0L, duration) else targetMs.coerceAtLeast(0L)
+        val clamped = if (duration != null) {
+            targetMs.coerceIn(0L, duration)
+        } else {
+            targetMs.coerceAtLeast(0L)
+        }
+
         exo.seekTo(clamped)
         syncTimeBarImmediate(clamped)
+
         if (showControllerAfter) {
             restorePlayerControllerTimeout()
             binding.playerView.showController()
@@ -377,7 +391,8 @@ class MainActivity : AppCompatActivity() {
                 scrubOriginPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                 scrubTargetPositionMs = scrubOriginPositionMs
 
-                exoPlayer.playbackParameters = PlaybackParameters(2.0f)
+                // FIX #2: speed 2x, pitch 1.0f (audio normal, tidak chipmunk)
+                exoPlayer.playbackParameters = PlaybackParameters(2.0f, 1.0f)
                 suppressPlayerControllerDuringGesture()
                 binding.tvGestureHud.text = "2x >>  |  Swipe left/right to seek"
                 binding.tvGestureHud.visibility = View.VISIBLE
@@ -420,12 +435,14 @@ class MainActivity : AppCompatActivity() {
         })
 
         binding.playerView.setOnTouchListener { view, event ->
+            // FIX #3: Selalu feed GestureDetector di awal, lalu return true konsisten
+            // Return true mencegah PlayerView.onTouchEvent() built-in (show/hide controller)
+            // sehingga double-tap tidak memicu single-tap flicker.
+            gestureDetector.onTouchEvent(event)
+
             if (isScreenLocked) {
-                gestureDetector.onTouchEvent(event)
                 return@setOnTouchListener true
             }
-
-            gestureDetector.onTouchEvent(event)
 
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -450,7 +467,8 @@ class MainActivity : AppCompatActivity() {
                         if (!isScrubbingByLongPress && abs(dpMoved) >= 8f) {
                             isScrubbingByLongPress = true
                             lastLiveSeekElapsedMs = 0L
-                            player?.playbackParameters = PlaybackParameters(1.0f)
+                            // FIX #2: reset playback ke normal + pitch normal
+                            player?.playbackParameters = PlaybackParameters(1.0f, 1.0f)
                         }
 
                         if (isScrubbingByLongPress) {
@@ -464,21 +482,22 @@ class MainActivity : AppCompatActivity() {
                                 rawTarget.coerceAtLeast(0L)
                             }
                             scrubTargetPositionMs = clampedTarget
+
+                            // UI update real-time (tidak di-throttle)
                             syncTimeBarImmediate(clampedTarget)
-
-                            // Update screen on-the-fly saat jari bergerak tanpa memunculkan kontrol
-                            val nowElapsed = SystemClock.elapsedRealtime()
-                            if (nowElapsed - lastLiveSeekElapsedMs >= 160L) {
-                                lastLiveSeekElapsedMs = nowElapsed
-                                exoPlayer?.seekTo(clampedTarget)
-                            }
-
                             val diffSec = (clampedTarget - scrubOriginPositionMs) / 1000L
                             val sign = if (diffSec >= 0) "+" else ""
                             binding.tvGestureHud.text =
                                 "${formatTimeMs(clampedTarget)} ($sign${diffSec}s)"
                             binding.tvGestureHud.visibility = View.VISIBLE
                             hudHandler.removeCallbacks(hideHudRunnable)
+
+                            // FIX #2 (Opsi B): live seek, di-throttle 350ms
+                            val nowElapsed = SystemClock.elapsedRealtime()
+                            if (nowElapsed - lastLiveSeekElapsedMs >= 350L) {
+                                lastLiveSeekElapsedMs = nowElapsed
+                                exoPlayer?.seekTo(clampedTarget)
+                            }
                         }
                         return@setOnTouchListener true
                     }
@@ -517,7 +536,8 @@ class MainActivity : AppCompatActivity() {
                         isFastForwarding2x = false
                         isScrubbingByLongPress = false
                         lastLiveSeekElapsedMs = 0L
-                        player?.playbackParameters = PlaybackParameters(1.0f)
+                        // FIX #2: reset normal speed + pitch
+                        player?.playbackParameters = PlaybackParameters(1.0f, 1.0f)
 
                         if (shouldSeek) {
                             player?.seekTo(targetMs)
@@ -532,11 +552,11 @@ class MainActivity : AppCompatActivity() {
                     }
                     if (isVerticalSwipe) {
                         isVerticalSwipe = false
-                        return@setOnTouchListener true
                     }
                 }
             }
-            false
+            // FIX #3: konsumsi semua event (block PlayerView built-in tap handler)
+            true
         }
     }
 
@@ -826,7 +846,9 @@ class MainActivity : AppCompatActivity() {
                 .setSeekForwardIncrementMs(5000L)
                 .build()
 
-            exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+            // FIX #1: EXACT agar seek �5s presisi (tidak snap ke keyframe lain)
+            // CLOSEST_SYNC bisa membuat seek +5s "tidak kelihatan" jika GOP besar
+            exoPlayer.setSeekParameters(SeekParameters.EXACT)
 
             exoPlayer.addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
