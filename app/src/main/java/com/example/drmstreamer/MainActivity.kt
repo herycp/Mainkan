@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Typeface
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -13,11 +14,17 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.Spannable
+import android.text.SpannableString
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
 import android.util.Rational
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.TextView
@@ -633,54 +640,177 @@ class MainActivity : AppCompatActivity() {
         showGestureHud(label)
     }
 
+    // ============================================================
+    // NEW: Media Track Selector dengan section VIDEO/AUDIO + Auto
+    // ============================================================
     private fun showMediaTrackDialog() {
         val exoPlayer = player ?: return
         val groups = exoPlayer.currentTracks.groups
-        val options = mutableListOf<Triple<String, Int, Int>>()
-        var checkedIndex = -1
+
+        data class TrackEntry(
+            val type: Int,
+            val groupIdx: Int,
+            val trackIdx: Int,
+            val label: String,
+            val isSelected: Boolean
+        )
+
+        val videoTracks = mutableListOf<TrackEntry>()
+        val audioTracks = mutableListOf<TrackEntry>()
 
         groups.forEachIndexed { gIdx, group ->
-            if (group.type == C.TRACK_TYPE_AUDIO || group.type == C.TRACK_TYPE_VIDEO) {
-                val typeName = if (group.type == C.TRACK_TYPE_AUDIO) "Audio" else "Video"
+            if (group.type == C.TRACK_TYPE_VIDEO || group.type == C.TRACK_TYPE_AUDIO) {
                 for (tIdx in 0 until group.length) {
                     val fmt = group.getTrackFormat(tIdx)
-                    val res = if (fmt.width > 0 && fmt.height > 0) " ${fmt.width}x${fmt.height}" else ""
-                    val lang = fmt.language?.takeIf { it.isNotBlank() }?.let { " [$it]" } ?: ""
-                    val labelName = fmt.label?.takeIf { it.isNotBlank() }?.let { " - $it" } ?: ""
-                    val isSelected = group.isTrackSelected(tIdx)
-                    if (isSelected && checkedIndex == -1) {
-                        checkedIndex = options.size
-                    }
-                    options.add(Triple("$typeName ${tIdx + 1}$res$lang$labelName", gIdx, tIdx))
+
+                    val res = if (fmt.width > 0 && fmt.height > 0) "${fmt.width}x${fmt.height}" else ""
+                    val channels = if (group.type == C.TRACK_TYPE_AUDIO && fmt.channelCount > 0) {
+                        when (fmt.channelCount) {
+                            1 -> "mono"
+                            2 -> "stereo"
+                            6 -> "5.1"
+                            8 -> "7.1"
+                            else -> "${fmt.channelCount}ch"
+                        }
+                    } else ""
+                    val lang = fmt.language?.takeIf { it.isNotBlank() && it != "und" }
+                    val label = fmt.label?.takeIf { it.isNotBlank() }
+
+                    val parts = listOfNotNull(
+                        res.takeIf { it.isNotEmpty() },
+                        channels.takeIf { it.isNotEmpty() },
+                        lang?.let { "[$it]" },
+                        label
+                    )
+                    val desc = parts.joinToString(" ").ifEmpty { "Track ${tIdx + 1}" }
+
+                    val entry = TrackEntry(
+                        type = group.type,
+                        groupIdx = gIdx,
+                        trackIdx = tIdx,
+                        label = desc,
+                        isSelected = group.isTrackSelected(tIdx)
+                    )
+                    if (group.type == C.TRACK_TYPE_VIDEO) videoTracks.add(entry)
+                    else audioTracks.add(entry)
                 }
             }
         }
 
-        if (options.isEmpty()) {
+        if (videoTracks.isEmpty() && audioTracks.isEmpty()) {
             Toast.makeText(this, "No audio/video tracks available", Toast.LENGTH_SHORT).show()
             return
         }
 
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(getString(R.string.trek_button))
-            .setSingleChoiceItems(options.map { it.first }.toTypedArray(), checkedIndex) { dlg, which ->
-                val (_, gIdx, tIdx) = options[which]
-                val group = groups[gIdx]
-                if (group.type == C.TRACK_TYPE_VIDEO) {
-                    val fmt = group.getTrackFormat(tIdx)
+        val params = exoPlayer.trackSelectionParameters
+        val hasVideoOverride = groups.any {
+            it.type == C.TRACK_TYPE_VIDEO && params.overrides.containsKey(it.mediaTrackGroup)
+        }
+        val hasAudioOverride = groups.any {
+            it.type == C.TRACK_TYPE_AUDIO && params.overrides.containsKey(it.mediaTrackGroup)
+        }
+
+        val labels = mutableListOf<CharSequence>()
+        val actions = mutableListOf<(() -> Unit)?>()
+
+        fun addHeader(title: String) {
+            labels.add(SpannableString(title).apply {
+                setSpan(StyleSpan(Typeface.BOLD), 0, length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                setSpan(RelativeSizeSpan(0.75f), 0, length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                setSpan(ForegroundColorSpan(0xFFB0B0B0.toInt()), 0, length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            })
+            actions.add(null) // header = non-clickable
+        }
+
+        fun addOption(text: String, selected: Boolean, onClick: () -> Unit) {
+            val prefix = if (selected) "✓  " else "      "
+            labels.add(prefix + text)
+            actions.add(onClick)
+        }
+
+        // ---------- VIDEO SECTION ----------
+        if (videoTracks.isNotEmpty()) {
+            addHeader("VIDEO")
+
+            // Auto hanya ditampilkan bila ada >1 track video
+            if (videoTracks.size > 1) {
+                addOption("Auto (adaptive)", !hasVideoOverride) {
+                    val current = player ?: return@addOption
+                    current.trackSelectionParameters = current.trackSelectionParameters
+                        .buildUpon()
+                        .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                        .build()
+                    showGestureHud("Video: Auto")
+                }
+            }
+
+            videoTracks.forEach { track ->
+                val isCurrent = if (videoTracks.size == 1) true else (hasVideoOverride && track.isSelected)
+                addOption(track.label, isCurrent) {
+                    val current = player ?: return@addOption
+                    val group = current.currentTracks.groups.getOrNull(track.groupIdx) ?: return@addOption
+                    val override = TrackSelectionOverride(group.mediaTrackGroup, listOf(track.trackIdx))
+                    current.trackSelectionParameters = current.trackSelectionParameters
+                        .buildUpon()
+                        .setOverrideForType(override)
+                        .build()
+
+                    val fmt = group.getTrackFormat(track.trackIdx)
                     if (fmt.width > 0 && fmt.height > 0) {
                         currentVideoWidth = fmt.width
                         currentVideoHeight = fmt.height
                         updateHeaderLabels()
                     }
+                    showGestureHud("Video: ${track.label}")
                 }
-                val override = TrackSelectionOverride(group.mediaTrackGroup, listOf(tIdx))
-                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                    .buildUpon()
-                    .setOverrideForType(override)
-                    .build()
-                showGestureHud(options[which].first)
-                dlg.dismiss()
+            }
+        }
+
+        // ---------- AUDIO SECTION ----------
+        if (audioTracks.isNotEmpty()) {
+            addHeader("AUDIO")
+
+            if (audioTracks.size > 1) {
+                addOption("Auto (adaptive)", !hasAudioOverride) {
+                    val current = player ?: return@addOption
+                    current.trackSelectionParameters = current.trackSelectionParameters
+                        .buildUpon()
+                        .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                        .build()
+                    showGestureHud("Audio: Auto")
+                }
+            }
+
+            audioTracks.forEach { track ->
+                val isCurrent = if (audioTracks.size == 1) true else (hasAudioOverride && track.isSelected)
+                addOption(track.label, isCurrent) {
+                    val current = player ?: return@addOption
+                    val group = current.currentTracks.groups.getOrNull(track.groupIdx) ?: return@addOption
+                    val override = TrackSelectionOverride(group.mediaTrackGroup, listOf(track.trackIdx))
+                    current.trackSelectionParameters = current.trackSelectionParameters
+                        .buildUpon()
+                        .setOverrideForType(override)
+                        .build()
+                    showGestureHud("Audio: ${track.label}")
+                }
+            }
+        }
+
+        // Adapter: header (null action) → non-clickable, no ripple
+        val adapter = object : ArrayAdapter<CharSequence>(
+            this, android.R.layout.simple_list_item_1, labels
+        ) {
+            override fun areAllItemsEnabled(): Boolean = false
+            override fun isEnabled(position: Int): Boolean = actions[position] != null
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(getString(R.string.trek_button))
+            .setAdapter(adapter) { dlg, which ->
+                actions.getOrNull(which)?.let {
+                    it.invoke()
+                    dlg.dismiss()
+                }
             }
             .create()
         dialog.show()
@@ -846,8 +976,7 @@ class MainActivity : AppCompatActivity() {
                 .setSeekForwardIncrementMs(5000L)
                 .build()
 
-            // FIX #1: EXACT agar seek �5s presisi (tidak snap ke keyframe lain)
-            // CLOSEST_SYNC bisa membuat seek +5s "tidak kelihatan" jika GOP besar
+            // FIX #1: EXACT agar seek ±5s presisi (tidak snap ke keyframe lain)
             exoPlayer.setSeekParameters(SeekParameters.EXACT)
 
             exoPlayer.addListener(object : Player.Listener {
