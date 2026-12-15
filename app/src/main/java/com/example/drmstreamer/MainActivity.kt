@@ -1,12 +1,17 @@
 package com.example.drmstreamer
 
+import android.animation.ValueAnimator
 import android.app.Dialog
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
@@ -26,6 +31,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
@@ -66,6 +72,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.concurrent.thread
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
 
@@ -83,7 +90,14 @@ class MainActivity : AppCompatActivity() {
     private var isFullscreen = false
     private var isFastForwarding2x = false
     private var isScrubbingByLongPress = false
+    private var isSpeedAdjusting = false
+    private var isSpeedLocked = false
+    private var currentPlaybackSpeed = 1.0f
+    private var lockedPlaybackSpeed = 1.0f
     private var scrubStartX = 0f
+    private var scrubStartY = 0f
+    private var speedAdjustOriginY = 0f
+    private var speedAdjustOriginSpeed = 1.0f
     private var scrubOriginPositionMs = 0L
     private var scrubTargetPositionMs = 0L
     private var lastLiveSeekElapsedMs = 0L
@@ -103,10 +117,25 @@ class MainActivity : AppCompatActivity() {
         "1x1"
     )
 
+    private lateinit var speedometerView: StraightSpeedometerView
+    private lateinit var tvSpeedLockedBadge: TextView
+
     private val hudHandler = Handler(Looper.getMainLooper())
     private val hideHudRunnable = Runnable { binding.tvGestureHud.visibility = View.GONE }
+    private val hideSpeedHudRunnable = Runnable {
+        if (!isSpeedAdjusting && !isFastForwarding2x) {
+            speedometerView.visibility = View.GONE
+            if (isSpeedLocked) {
+                tvSpeedLockedBadge.text =
+                    "⚡ ${String.format("%.2fx", lockedPlaybackSpeed)} LOCKED • Swipe → to unlock"
+                tvSpeedLockedBadge.visibility = View.VISIBLE
+            } else {
+                tvSpeedLockedBadge.visibility = View.GONE
+            }
+        }
+    }
     private val suppressControllerRunnable = Runnable {
-        if (isFastForwarding2x || isScrubbingByLongPress) {
+        if (isFastForwarding2x || isScrubbingByLongPress || isSpeedAdjusting) {
             binding.playerView.hideController()
         }
     }
@@ -140,6 +169,8 @@ class MainActivity : AppCompatActivity() {
         binding.playerView.controllerShowTimeoutMs = 4000
         binding.playerView.controllerHideOnTouch = false
 
+        setupSpeedometerOverlay()
+
         binding.btnDrawerHandle.setOnClickListener {
             openPlaylistDrawer()
         }
@@ -162,6 +193,41 @@ class MainActivity : AppCompatActivity() {
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
+    }
+
+    private fun setupSpeedometerOverlay() {
+        speedometerView = StraightSpeedometerView(this).apply {
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+        }
+        binding.playerView.addView(
+            speedometerView,
+            FrameLayout.LayoutParams(dp(280), dp(124), Gravity.CENTER).apply {
+                setMargins(dp(8), dp(8), dp(8), dp(8))
+            }
+        )
+
+        tvSpeedLockedBadge = TextView(this).apply {
+            textSize = 12f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(0xFFFFE082.toInt())
+            setBackgroundResource(R.drawable.bg_glass_pill)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+        }
+        binding.playerView.addView(
+            tvSpeedLockedBadge,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                topMargin = dp(56)
+            }
+        )
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -204,6 +270,7 @@ class MainActivity : AppCompatActivity() {
         binding.playerView.useController = !isInPictureInPictureMode && !isScreenLocked
         binding.tvGestureHud.visibility = View.GONE
         binding.loadingSpinner.visibility = View.GONE
+        speedometerView.visibility = View.GONE
         setCenterControlsVisible(true)
     }
 
@@ -400,9 +467,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ============================================================
-    // Center controls visibility saat loading/buffering
-    // ============================================================
     private fun setCenterControlsVisible(visible: Boolean) {
         binding.playerView.findViewById<View>(R.id.centerSeekBar)?.visibility =
             if (visible) View.VISIBLE else View.GONE
@@ -421,12 +485,52 @@ class MainActivity : AppCompatActivity() {
         binding.playerView.controllerShowTimeoutMs = 4000
     }
 
+    private fun setPlaybackSpeedInternal(speed: Float) {
+        currentPlaybackSpeed = speed
+        player?.playbackParameters = PlaybackParameters(speed, 1.0f)
+    }
+
+    private fun lockCurrentSpeed() {
+        isSpeedAdjusting = false
+        isScrubbingByLongPress = false
+        isSpeedLocked = true
+        lockedPlaybackSpeed = currentPlaybackSpeed
+        setPlaybackSpeedInternal(lockedPlaybackSpeed)
+        speedometerView.setSpeed(lockedPlaybackSpeed, locked = true, adjusting = false, animate = true)
+        speedometerView.visibility = View.VISIBLE
+        tvSpeedLockedBadge.visibility = View.GONE
+        showGestureHud("Speed Locked: ${String.format("%.2fx", lockedPlaybackSpeed)}")
+        hudHandler.removeCallbacks(hideSpeedHudRunnable)
+        hudHandler.postDelayed(hideSpeedHudRunnable, 1400L)
+    }
+
+    private fun unlockSpeedLock() {
+        isSpeedLocked = false
+        isSpeedAdjusting = false
+        isScrubbingByLongPress = false
+        isFastForwarding2x = false
+        lockedPlaybackSpeed = 1.0f
+        setPlaybackSpeedInternal(1.0f)
+        speedometerView.setSpeed(1.0f, locked = false, adjusting = false, animate = true)
+        tvSpeedLockedBadge.visibility = View.GONE
+        showGestureHud("Speed Unlocked (1.0x)")
+        hudHandler.removeCallbacks(hideSpeedHudRunnable)
+        hudHandler.postDelayed(hideSpeedHudRunnable, 600L)
+        restorePlayerControllerTimeout()
+    }
+
     private fun resetLongPressState() {
-        if (isFastForwarding2x || isScrubbingByLongPress) {
+        if (isFastForwarding2x || isScrubbingByLongPress || isSpeedAdjusting) {
             isFastForwarding2x = false
             isScrubbingByLongPress = false
+            isSpeedAdjusting = false
             lastLiveSeekElapsedMs = 0L
-            player?.playbackParameters = PlaybackParameters(1.0f, 1.0f)
+            if (isSpeedLocked) {
+                setPlaybackSpeedInternal(lockedPlaybackSpeed)
+            } else {
+                setPlaybackSpeedInternal(1.0f)
+            }
+            speedometerView.visibility = View.GONE
             binding.tvGestureHud.visibility = View.GONE
             restorePlayerControllerTimeout()
         }
@@ -618,16 +722,35 @@ class MainActivity : AppCompatActivity() {
                 val exoPlayer = player ?: return
                 isFastForwarding2x = true
                 isScrubbingByLongPress = false
+                isSpeedAdjusting = false
                 lastLiveSeekElapsedMs = 0L
                 scrubStartX = e.x
+                scrubStartY = e.y
+                speedAdjustOriginY = e.y
                 scrubOriginPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                 scrubTargetPositionMs = scrubOriginPositionMs
 
-                exoPlayer.playbackParameters = PlaybackParameters(2.0f, 1.0f)
+                if (isSpeedLocked) {
+                    speedAdjustOriginSpeed = lockedPlaybackSpeed
+                    setPlaybackSpeedInternal(lockedPlaybackSpeed)
+                    speedometerView.setSpeed(
+                        lockedPlaybackSpeed,
+                        locked = true,
+                        adjusting = false,
+                        animate = false
+                    )
+                    speedometerView.visibility = View.VISIBLE
+                    binding.tvGestureHud.visibility = View.GONE
+                } else {
+                    speedAdjustOriginSpeed = 2.0f
+                    setPlaybackSpeedInternal(2.0f)
+                    speedometerView.setSpeed(2.0f, locked = false, adjusting = false, animate = false)
+                    binding.tvGestureHud.text =
+                        "2x >>  |  Swipe ←/→ Seek • ↑/↓ Speed • ← Lock"
+                    binding.tvGestureHud.visibility = View.VISIBLE
+                    hudHandler.removeCallbacks(hideHudRunnable)
+                }
                 suppressPlayerControllerDuringGesture()
-                binding.tvGestureHud.text = "2x >>  |  Swipe left/right to seek"
-                binding.tvGestureHud.visibility = View.VISIBLE
-                hudHandler.removeCallbacks(hideHudRunnable)
             }
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
@@ -651,7 +774,7 @@ class MainActivity : AppCompatActivity() {
                         if (binding.btnUnlockScreen.visibility == View.VISIBLE) View.GONE else View.VISIBLE
                     return true
                 }
-                if (isFastForwarding2x || isScrubbingByLongPress) {
+                if (isFastForwarding2x || isScrubbingByLongPress || isSpeedAdjusting) {
                     suppressPlayerControllerDuringGesture()
                     return true
                 }
@@ -672,6 +795,8 @@ class MainActivity : AppCompatActivity() {
                 return@setOnTouchListener true
             }
 
+            val density = resources.displayMetrics.density.takeIf { it > 0f } ?: 2f
+
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     gestureStartX = event.x
@@ -686,21 +811,91 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 MotionEvent.ACTION_MOVE -> {
+                    val dxDp = (event.x - gestureStartX) / density
+                    val dyDp = (gestureStartY - event.y) / density
+
+                    // Unlock speed lock via swipe right (even without long press)
+                    if (isSpeedLocked && !isFastForwarding2x) {
+                        if (dxDp >= 36f && abs(dxDp) > abs(dyDp) * 1.2f) {
+                            unlockSpeedLock()
+                            return@setOnTouchListener true
+                        }
+                    }
+
                     if (isFastForwarding2x) {
                         suppressPlayerControllerDuringGesture()
-                        val dxFromLongPress = event.x - scrubStartX
-                        val density = resources.displayMetrics.density.takeIf { it > 0f } ?: 2f
-                        val dpMoved = dxFromLongPress / density
+                        val dxFromLongPress = (event.x - scrubStartX) / density
+                        val dyFromLongPress = (scrubStartY - event.y) / density
 
-                        if (!isScrubbingByLongPress && abs(dpMoved) >= 8f) {
-                            isScrubbingByLongPress = true
-                            lastLiveSeekElapsedMs = 0L
-                            player?.playbackParameters = PlaybackParameters(1.0f, 1.0f)
+                        // Unlock via swipe right while holding when locked
+                        if (isSpeedLocked && !isSpeedAdjusting && !isScrubbingByLongPress &&
+                            dxFromLongPress >= 36f && abs(dxFromLongPress) > abs(dyFromLongPress) * 1.2f
+                        ) {
+                            unlockSpeedLock()
+                            return@setOnTouchListener true
+                        }
+
+                        if (!isScrubbingByLongPress && !isSpeedAdjusting) {
+                            if (abs(dyFromLongPress) >= 8f &&
+                                abs(dyFromLongPress) > abs(dxFromLongPress) * 1.15f
+                            ) {
+                                isSpeedAdjusting = true
+                                isScrubbingByLongPress = false
+                                speedAdjustOriginY = event.y
+                                speedAdjustOriginSpeed =
+                                    if (isSpeedLocked) lockedPlaybackSpeed else currentPlaybackSpeed
+                                speedometerView.visibility = View.VISIBLE
+                                tvSpeedLockedBadge.visibility = View.GONE
+                                binding.tvGestureHud.visibility = View.GONE
+                            } else if (abs(dxFromLongPress) >= 8f &&
+                                abs(dxFromLongPress) > abs(dyFromLongPress) * 1.15f
+                            ) {
+                                isScrubbingByLongPress = true
+                                isSpeedAdjusting = false
+                                lastLiveSeekElapsedMs = 0L
+                                if (!isSpeedLocked) {
+                                    setPlaybackSpeedInternal(1.0f)
+                                }
+                                speedometerView.visibility = View.GONE
+                            }
+                        }
+
+                        if (isSpeedAdjusting) {
+                            // Swipe left while speed adjust active -> lock speed
+                            if (dxFromLongPress <= -35f &&
+                                abs(dxFromLongPress) > abs(dyFromLongPress) * 0.6f
+                            ) {
+                                lockCurrentSpeed()
+                                return@setOnTouchListener true
+                            }
+
+                            val dySinceAdjust = (speedAdjustOriginY - event.y) / density
+                            val rawSpeed =
+                                speedAdjustOriginSpeed + dySinceAdjust * 0.02f
+                            val roundedSpeed =
+                                (rawSpeed.coerceIn(
+                                    StraightSpeedometerView.MIN_SPEED,
+                                    StraightSpeedometerView.MAX_SPEED
+                                ) * 20f).roundToInt() / 20f
+                            val finalSpeed = roundedSpeed.coerceIn(
+                                StraightSpeedometerView.MIN_SPEED,
+                                StraightSpeedometerView.MAX_SPEED
+                            )
+                            setPlaybackSpeedInternal(finalSpeed)
+                            speedometerView.setSpeed(
+                                finalSpeed,
+                                locked = false,
+                                adjusting = true,
+                                animate = true
+                            )
+                            speedometerView.visibility = View.VISIBLE
+                            binding.tvGestureHud.visibility = View.GONE
+                            return@setOnTouchListener true
                         }
 
                         if (isScrubbingByLongPress) {
                             val exoPlayer = player
-                            val deltaMs = (dpMoved * (1000f / 10f)).toLong()
+                            val deltaMs = (dxFromLongPress * (1000f / 10f)).toLong()
                             val durationMs = exoPlayer?.duration?.takeIf { it > 0L && it != C.TIME_UNSET }
                             val rawTarget = scrubOriginPositionMs + deltaMs
                             val clampedTarget = if (durationMs != null) {
@@ -739,7 +934,8 @@ class MainActivity : AppCompatActivity() {
                         val deltaRatio = (dy / (h * 0.65f)).coerceIn(-1f, 1f)
                         if (swipeSideRight) {
                             val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                            val targetVol = (initialVolume + (deltaRatio * maxVol).toInt()).coerceIn(0, maxVol)
+                            val targetVol =
+                                (initialVolume + (deltaRatio * maxVol).toInt()).coerceIn(0, maxVol)
                             audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
                             val pct = if (maxVol > 0) (targetVol * 100) / maxVol else 0
                             showGestureHud("Vol $pct%")
@@ -755,13 +951,56 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (isSpeedAdjusting) {
+                        isSpeedAdjusting = false
+                        isFastForwarding2x = false
+                        isScrubbingByLongPress = false
+                        if (!isSpeedLocked) {
+                            setPlaybackSpeedInternal(1.0f)
+                            speedometerView.setSpeed(
+                                1.0f,
+                                locked = false,
+                                adjusting = false,
+                                animate = true
+                            )
+                            hudHandler.removeCallbacks(hideSpeedHudRunnable)
+                            hudHandler.postDelayed(hideSpeedHudRunnable, 350L)
+                        } else {
+                            speedometerView.setSpeed(
+                                lockedPlaybackSpeed,
+                                locked = true,
+                                adjusting = false,
+                                animate = false
+                            )
+                            hudHandler.removeCallbacks(hideSpeedHudRunnable)
+                            hudHandler.postDelayed(hideSpeedHudRunnable, 1200L)
+                        }
+                        suppressPlayerControllerDuringGesture()
+                        hudHandler.postDelayed({ restorePlayerControllerTimeout() }, 350L)
+                        return@setOnTouchListener true
+                    }
+
                     if (isFastForwarding2x) {
                         val shouldSeek = isScrubbingByLongPress
                         val targetMs = scrubTargetPositionMs
                         isFastForwarding2x = false
                         isScrubbingByLongPress = false
+                        isSpeedAdjusting = false
                         lastLiveSeekElapsedMs = 0L
-                        player?.playbackParameters = PlaybackParameters(1.0f, 1.0f)
+
+                        if (!isSpeedLocked) {
+                            setPlaybackSpeedInternal(1.0f)
+                        } else {
+                            setPlaybackSpeedInternal(lockedPlaybackSpeed)
+                        }
+                        speedometerView.visibility = View.GONE
+                        if (isSpeedLocked) {
+                            tvSpeedLockedBadge.text =
+                                "⚡ ${String.format("%.2fx", lockedPlaybackSpeed)} LOCKED • Swipe → to unlock"
+                            tvSpeedLockedBadge.visibility = View.VISIBLE
+                        } else {
+                            tvSpeedLockedBadge.visibility = View.GONE
+                        }
 
                         if (shouldSeek) {
                             player?.seekTo(targetMs)
@@ -774,6 +1013,7 @@ class MainActivity : AppCompatActivity() {
                         hudHandler.postDelayed({ restorePlayerControllerTimeout() }, 350L)
                         return@setOnTouchListener true
                     }
+
                     if (isVerticalSwipe) {
                         isVerticalSwipe = false
                     }
@@ -802,9 +1042,6 @@ class MainActivity : AppCompatActivity() {
         hudHandler.postDelayed(hideHudRunnable, 900L)
     }
 
-    // ============================================================
-    // Compact Aspect Ratio Dialog (2 kolom x 3 baris)
-    // ============================================================
     private fun showResizeModeDialog() {
         val dialog = Dialog(this)
         val root = LinearLayout(this).apply {
@@ -922,9 +1159,6 @@ class MainActivity : AppCompatActivity() {
         showGestureHud(label)
     }
 
-    // ============================================================
-    // Compact Media Track Dialog (2 kolom VIDEO/AUDIO)
-    // ============================================================
     private fun buildTrackRow(label: String, selected: Boolean, onClick: () -> Unit): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -967,7 +1201,10 @@ class MainActivity : AppCompatActivity() {
         data class TrackEntry(
             val groupIdx: Int,
             val trackIdx: Int,
-            val label: String
+            val label: String,
+            val width: Int = 0,
+            val height: Int = 0,
+            val area: Int = 0
         )
 
         fun collectTrackLabels(): Pair<List<TrackEntry>, List<TrackEntry>> {
@@ -997,11 +1234,24 @@ class MainActivity : AppCompatActivity() {
                             label
                         )
                         val desc = parts.joinToString(" ").ifEmpty { "Track ${tIdx + 1}" }
-                        val entry = TrackEntry(gIdx, tIdx, desc)
+                        val entry = TrackEntry(
+                            groupIdx = gIdx,
+                            trackIdx = tIdx,
+                            label = desc,
+                            width = fmt.width,
+                            height = fmt.height,
+                            area = if (fmt.width > 0 && fmt.height > 0) fmt.width * fmt.height else 0
+                        )
                         if (group.type == C.TRACK_TYPE_VIDEO) v.add(entry) else a.add(entry)
                     }
                 }
             }
+            // Urutkan resolusi video dari terbesar ke terkecil
+            v.sortWith(
+                compareByDescending<TrackEntry> { it.area }
+                    .thenByDescending { it.width }
+                    .thenByDescending { it.height }
+            )
             return v to a
         }
 
@@ -1178,9 +1428,6 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    // ============================================================
-    // Compact Subtitle Dialog
-    // ============================================================
     private fun showSubtitleOptionsDialog() {
         val items = listOf(
             "Embedded Subtitles",
@@ -1724,6 +1971,13 @@ class MainActivity : AppCompatActivity() {
         binding.loadingSpinner.visibility = View.VISIBLE
         setCenterControlsVisible(false)
 
+        isSpeedLocked = false
+        isSpeedAdjusting = false
+        lockedPlaybackSpeed = 1.0f
+        setPlaybackSpeedInternal(1.0f)
+        speedometerView.visibility = View.GONE
+        tvSpeedLockedBadge.visibility = View.GONE
+
         val httpFactory = DefaultHttpDataSource.Factory().apply {
             val nonUaHeaders = channel.headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
             if (nonUaHeaders.isNotEmpty()) {
@@ -1815,5 +2069,194 @@ class MainActivity : AppCompatActivity() {
         binding.playerView.player = null
         player?.release()
         player = null
+    }
+}
+
+// ============================================================
+// Custom View: Speedometer Lurus (Linear Gauge) dengan animasi
+// ============================================================
+class StraightSpeedometerView(context: Context) : View(context) {
+
+    companion object {
+        const val MIN_SPEED = 0.25f
+        const val MAX_SPEED = 3.00f
+    }
+
+    private var displayedSpeed = 1.0f
+    private var targetSpeed = 1.0f
+    private var isLocked = false
+    private var isAdjusting = false
+    private var animator: ValueAnimator? = null
+
+    private val density = resources.displayMetrics.density
+    private fun dp(v: Float): Float = v * density
+
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xDD121212.toInt()
+        style = Paint.Style.FILL
+    }
+    private val bgStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x44FFFFFF
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1f)
+    }
+    private val trackBasePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x33FFFFFF
+        style = Paint.Style.STROKE
+        strokeWidth = dp(5f)
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val trackActivePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(5f)
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x88FFFFFF.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1.5f)
+    }
+    private val tickMajorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xCCFFFFFF.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = dp(2f)
+    }
+    private val needlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.FILL
+    }
+    private val needleLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = dp(2.2f)
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val textPrimaryPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = dp(22f)
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    private val textLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF9E9E9E.toInt()
+        textSize = dp(10f)
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    private val textTickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xAAFFFFFF.toInt()
+        textSize = dp(9f)
+        textAlign = Paint.Align.CENTER
+    }
+    private val textHintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFCCCCCC.toInt()
+        textSize = dp(9.5f)
+        textAlign = Paint.Align.CENTER
+    }
+    private val bgRect = RectF()
+    private val needlePath = Path()
+
+    fun setSpeed(speed: Float, locked: Boolean, adjusting: Boolean, animate: Boolean) {
+        targetSpeed = speed.coerceIn(MIN_SPEED, MAX_SPEED)
+        isLocked = locked
+        isAdjusting = adjusting
+        animator?.cancel()
+        if (animate) {
+            animator = ValueAnimator.ofFloat(displayedSpeed, targetSpeed).apply {
+                duration = 110L
+                interpolator = DecelerateInterpolator()
+                addUpdateListener { anim ->
+                    displayedSpeed = anim.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
+        } else {
+            displayedSpeed = targetSpeed
+            invalidate()
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        // Background rounded rect
+        bgRect.set(dp(1f), dp(1f), w - dp(1f), h - dp(1f))
+        canvas.drawRoundRect(bgRect, dp(14f), dp(14f), bgPaint)
+        canvas.drawRoundRect(bgRect, dp(14f), dp(14f), bgStrokePaint)
+
+        // Header: label SPEED + numeric value
+        canvas.drawText("SPEED", dp(16f), dp(22f), textLabelPaint)
+        val speedStr = String.format("%.2fx", displayedSpeed)
+        textPrimaryPaint.textAlign = Paint.Align.RIGHT
+        textPrimaryPaint.color = when {
+            isLocked -> 0xFFFFD54F.toInt()
+            displayedSpeed < 0.99f -> 0xFF64B5F6.toInt()
+            displayedSpeed > 1.01f -> 0xFFFFD54F.toInt()
+            else -> Color.WHITE
+        }
+        canvas.drawText(speedStr, w - dp(16f), dp(25f), textPrimaryPaint)
+
+        // Linear gauge track
+        val trackLeft = dp(18f)
+        val trackRight = w - dp(18f)
+        val trackY = h * 0.58f
+        val trackWidth = trackRight - trackLeft
+
+        canvas.drawLine(trackLeft, trackY, trackRight, trackY, trackBasePaint)
+
+        val fraction = ((displayedSpeed - MIN_SPEED) / (MAX_SPEED - MIN_SPEED)).coerceIn(0f, 1f)
+        val activeX = trackLeft + fraction * trackWidth
+
+        trackActivePaint.color = when {
+            isLocked -> 0xFFFFB74D.toInt()
+            displayedSpeed < 0.99f -> 0xFF42A5F5.toInt()
+            displayedSpeed > 1.01f -> 0xFFFFCA28.toInt()
+            else -> Color.WHITE
+        }
+        if (activeX > trackLeft) {
+            canvas.drawLine(trackLeft, trackY, activeX, trackY, trackActivePaint)
+        }
+
+        // Ticks along straight ruler (every 0.25x, major at 0.5, 1.0, 1.5, 2.0, 2.5, 3.0)
+        val tickSteps = ((MAX_SPEED - MIN_SPEED) / 0.25f).roundToInt()
+        for (i in 0..tickSteps) {
+            val value = MIN_SPEED + i * 0.25f
+            val f = ((value - MIN_SPEED) / (MAX_SPEED - MIN_SPEED)).coerceIn(0f, 1f)
+            val x = trackLeft + f * trackWidth
+            val isMajor = (i % 2 == 0)
+            val tickLen = if (isMajor) dp(7f) else dp(4f)
+            val paint = if (isMajor) tickMajorPaint else tickPaint
+            canvas.drawLine(x, trackY - tickLen, x, trackY + tickLen, paint)
+
+            if (value == 1.0f || value == 2.0f || value == 3.0f || i == 0) {
+                val label = if (value == 1.0f) "1x" else String.format("%.2fx", value).removeSuffix("0x").let {
+                    if (value == 0.25f) "0.25" else if (value == 2.0f) "2x" else if (value == 3.0f) "3x" else it
+                }
+                canvas.drawText(label, x, trackY + dp(19f), textTickPaint)
+            }
+        }
+
+        // Indicator needle
+        needleLinePaint.color = trackActivePaint.color
+        needlePaint.color = trackActivePaint.color
+        canvas.drawLine(activeX, trackY - dp(13f), activeX, trackY + dp(13f), needleLinePaint)
+        canvas.drawCircle(activeX, trackY, dp(5.5f), needlePaint)
+        needlePath.reset()
+        needlePath.moveTo(activeX, trackY - dp(8f))
+        needlePath.lineTo(activeX - dp(6f), trackY - dp(17f))
+        needlePath.lineTo(activeX + dp(6f), trackY - dp(17f))
+        needlePath.close()
+        canvas.drawPath(needlePath, needlePaint)
+
+        // Status hint at bottom
+        textHintPaint.color = if (isLocked) 0xFFFFD54F.toInt() else 0xFFCCCCCC.toInt()
+        val hintText = when {
+            isLocked -> "LOCKED • Swipe → to unlock"
+            isAdjusting -> "Swipe ↑/↓ adjust • Swipe ← lock"
+            else -> "Hold + Swipe ↑/↓ speed"
+        }
+        canvas.drawText(hintText, w / 2f, h - dp(9f), textHintPaint)
     }
 }
