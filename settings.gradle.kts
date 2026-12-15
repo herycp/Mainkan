@@ -15,5 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "DRM Streamer"
-include(":app
-")
+include(":app")
