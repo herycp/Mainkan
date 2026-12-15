@@ -15,19 +15,20 @@ import android.util.Rational
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowManager
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.VideoSize
@@ -60,6 +61,12 @@ class MainActivity : AppCompatActivity() {
     private var subtitleDisabledByUser = false
 
     private var isFullscreen = false
+    private var isFastForwarding2x = false
+    private var isScrubbingByLongPress = false
+    private var scrubStartX = 0f
+    private var scrubOriginPositionMs = 0L
+    private var scrubTargetPositionMs = 0L
+
     private var resizeModeIndex = 0
     private var currentVideoAspectRatio: Float = 16f / 9f
     private val resizeModes = listOf(
@@ -95,12 +102,23 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableCutoutAndEdgeToEdge()
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
         setupControlButtons()
         setupTouchGestures()
         handleIncomingIntent(intent)
+    }
+
+    private fun enableCutoutAndEdgeToEdge() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -117,6 +135,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
+        resetLongPressState()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || !isInPictureInPictureMode) {
             releasePlayer()
         }
@@ -133,9 +152,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun AlertDialog.applyTranslucentDarkStyle() {
-        window?.setBackgroundDrawableResource(android.R.color.transparent)
-        window?.decorView?.alpha = 0.92f
-        window?.setDimAmount(0.28f)
+        window?.setBackgroundDrawableResource(R.drawable.bg_dialog_translucent)
+        window?.setDimAmount(0.25f)
+    }
+
+    private fun resetLongPressState() {
+        if (isFastForwarding2x || isScrubbingByLongPress) {
+            isFastForwarding2x = false
+            isScrubbingByLongPress = false
+            player?.playbackParameters = PlaybackParameters(1.0f)
+            binding.tvGestureHud.visibility = View.GONE
+        }
     }
 
     private fun setupControlButtons() {
@@ -147,12 +174,12 @@ class MainActivity : AppCompatActivity() {
 
         pv.findViewById<ImageButton>(R.id.btnRew5)?.setOnClickListener {
             player?.seekBack()
-            showGestureHud("<< -5s")
+            showGestureHud("<<< -5s")
         }
 
         pv.findViewById<ImageButton>(R.id.btnFwd5)?.setOnClickListener {
             player?.seekForward()
-            showGestureHud("+5s >>")
+            showGestureHud("+5s >>>")
         }
 
         pv.findViewById<ImageButton>(R.id.btnResizeMode)?.setOnClickListener {
@@ -184,15 +211,30 @@ class MainActivity : AppCompatActivity() {
         var initialVolume = 0
         var initialBrightness = 0.5f
 
-        val doubleTapDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+        val gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onLongPress(e: MotionEvent) {
+                val exoPlayer = player ?: return
+                isFastForwarding2x = true
+                isScrubbingByLongPress = false
+                scrubStartX = e.x
+                scrubOriginPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                scrubTargetPositionMs = scrubOriginPositionMs
+
+                exoPlayer.playbackParameters = PlaybackParameters(2.0f)
+                binding.playerView.hideController()
+                binding.tvGestureHud.text = "2x >>  |  Geser kiri/kanan"
+                binding.tvGestureHud.visibility = View.VISIBLE
+                hudHandler.removeCallbacks(hideHudRunnable)
+            }
+
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 val width = binding.playerView.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
                 if (e.x < width * 0.45f) {
                     player?.seekBack()
-                    showGestureHud("<< -5s")
+                    showGestureHud("<<< -5s")
                 } else if (e.x > width * 0.55f) {
                     player?.seekForward()
-                    showGestureHud("+5s >>")
+                    showGestureHud("+5s >>>")
                 }
                 return true
             }
@@ -208,13 +250,14 @@ class MainActivity : AppCompatActivity() {
         })
 
         binding.playerView.setOnTouchListener { view, event ->
-            doubleTapDetector.onTouchEvent(event)
+            gestureDetector.onTouchEvent(event)
 
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     gestureStartX = event.x
                     gestureStartY = event.y
                     isVerticalSwipe = false
+                    isScrubbingByLongPress = false
                     val w = view.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
                     swipeSideRight = event.x >= w * 0.5f
                     initialVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
@@ -223,6 +266,37 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 MotionEvent.ACTION_MOVE -> {
+                    if (isFastForwarding2x) {
+                        val dxFromLongPress = event.x - scrubStartX
+                        val density = resources.displayMetrics.density.takeIf { it > 0f } ?: 2f
+                        val dpMoved = dxFromLongPress / density
+
+                        if (!isScrubbingByLongPress && abs(dpMoved) >= 10f) {
+                            isScrubbingByLongPress = true
+                            player?.playbackParameters = PlaybackParameters(1.0f)
+                        }
+
+                        if (isScrubbingByLongPress) {
+                            val exoPlayer = player
+                            val deltaMs = (dpMoved * (1000f / 12f)).toLong()
+                            val durationMs = exoPlayer?.duration?.takeIf { it > 0L && it != C.TIME_UNSET }
+                            val rawTarget = scrubOriginPositionMs + deltaMs
+                            val clampedTarget = if (durationMs != null) {
+                                rawTarget.coerceIn(0L, durationMs)
+                            } else {
+                                rawTarget.coerceAtLeast(0L)
+                            }
+                            scrubTargetPositionMs = clampedTarget
+                            val diffSec = (clampedTarget - scrubOriginPositionMs) / 1000L
+                            val sign = if (diffSec >= 0) "+" else ""
+                            binding.tvGestureHud.text =
+                                "${formatTimeMs(clampedTarget)} ($sign${diffSec}s)"
+                            binding.tvGestureHud.visibility = View.VISIBLE
+                            hudHandler.removeCallbacks(hideHudRunnable)
+                        }
+                        return@setOnTouchListener true
+                    }
+
                     val dx = abs(event.x - gestureStartX)
                     val dy = gestureStartY - event.y
                     if (!isVerticalSwipe && abs(dy) > 32f && abs(dy) > dx * 1.4f) {
@@ -251,6 +325,21 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (isFastForwarding2x) {
+                        val shouldSeek = isScrubbingByLongPress
+                        val targetMs = scrubTargetPositionMs
+                        isFastForwarding2x = false
+                        isScrubbingByLongPress = false
+                        player?.playbackParameters = PlaybackParameters(1.0f)
+
+                        if (shouldSeek) {
+                            player?.seekTo(targetMs)
+                            showGestureHud(formatTimeMs(targetMs))
+                        } else {
+                            binding.tvGestureHud.visibility = View.GONE
+                        }
+                        return@setOnTouchListener true
+                    }
                     if (isVerticalSwipe) {
                         isVerticalSwipe = false
                         return@setOnTouchListener true
@@ -258,6 +347,18 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             false
+        }
+    }
+
+    private fun formatTimeMs(ms: Long): String {
+        val totalSec = (ms.coerceAtLeast(0L)) / 1000L
+        val hours = totalSec / 3600L
+        val mins = (totalSec % 3600L) / 60L
+        val secs = totalSec % 60L
+        return if (hours > 0L) {
+            String.format("%d:%02d:%02d", hours, mins, secs)
+        } else {
+            String.format("%02d:%02d", mins, secs)
         }
     }
 
@@ -284,15 +385,6 @@ class MainActivity : AppCompatActivity() {
     private fun applyResizeMode(index: Int) {
         val label = resizeModes[index]
         val surface = binding.playerView.videoSurfaceView ?: return
-        val viewW = binding.playerView.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
-        val viewH = binding.playerView.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
-
-        val lp = binding.playerView.layoutParams as ConstraintLayout.LayoutParams
-        if (lp.width != 0 || lp.height != 0) {
-            lp.width = 0
-            lp.height = 0
-            binding.playerView.layoutParams = lp
-        }
 
         when (label) {
             "Fit" -> {
@@ -317,30 +409,15 @@ class MainActivity : AppCompatActivity() {
                 binding.playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 val targetRatio = if (label == "3:4") 3f / 4f else 16f / 9f
                 val sourceRatio = currentVideoAspectRatio.takeIf { it > 0f } ?: (16f / 9f)
-                val containerRatio = viewW.toFloat() / viewH.toFloat()
+                val ratioDiff = targetRatio / sourceRatio
 
-                val baseW: Float
-                val baseH: Float
-                if (containerRatio > sourceRatio) {
-                    baseH = viewH.toFloat()
-                    baseW = baseH * sourceRatio
+                if (ratioDiff >= 1f) {
+                    surface.scaleX = ratioDiff.coerceIn(0.3f, 3.0f)
+                    surface.scaleY = 1f
                 } else {
-                    baseW = viewW.toFloat()
-                    baseH = baseW / sourceRatio
+                    surface.scaleX = 1f
+                    surface.scaleY = (1f / ratioDiff).coerceIn(0.3f, 3.0f)
                 }
-
-                val targetW: Float
-                val targetH: Float
-                if (containerRatio > targetRatio) {
-                    targetH = viewH.toFloat()
-                    targetW = targetH * targetRatio
-                } else {
-                    targetW = viewW.toFloat()
-                    targetH = targetW / targetRatio
-                }
-
-                surface.scaleX = (targetW / baseW).coerceIn(0.25f, 3.0f)
-                surface.scaleY = (targetH / baseH).coerceIn(0.25f, 3.0f)
             }
         }
 
