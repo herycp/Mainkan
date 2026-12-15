@@ -7,8 +7,8 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
-import android.graphics.ColorDrawable
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.media.AudioManager
@@ -91,7 +91,6 @@ class MainActivity : AppCompatActivity() {
     private var currentVideoHeight: Int = 0
     private var currentProgramTitle: String? = null
 
-    // 6 mode (genap) agar grid 2 kolom x 3 baris rapi
     private val resizeModes = listOf(
         "Fit",
         "Zoom",
@@ -192,31 +191,19 @@ class MainActivity : AppCompatActivity() {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
-    private fun createGlassBackground(cornerDp: Int = 16): GradientDrawable {
-        return GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(cornerDp).toFloat()
-            setColor(0xD9141414.toInt())
-            setStroke(dp(1), 0x33FFFFFF)
-        }
-    }
-
     private fun createSelectableRowBg(selected: Boolean): StateListDrawable {
         val pressed = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(8).toFloat()
             setColor(0x33FFFFFF)
-            setStroke(dp(1), 0x66FFFFFF)
         }
         val normal = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(8).toFloat()
             if (selected) {
-                setColor(0x2AFFFFFF)
-                setStroke(dp(1), 0x55FFFFFF)
+                setColor(0x24FFFFFF)
             } else {
                 setColor(Color.TRANSPARENT)
-                setStroke(0, Color.TRANSPARENT)
             }
         }
         return StateListDrawable().apply {
@@ -243,7 +230,6 @@ class MainActivity : AppCompatActivity() {
             isFastForwarding2x = false
             isScrubbingByLongPress = false
             lastLiveSeekElapsedMs = 0L
-            // FIX #2: pitch 1.0f = normal
             player?.playbackParameters = PlaybackParameters(1.0f, 1.0f)
             binding.tvGestureHud.visibility = View.GONE
             restorePlayerControllerTimeout()
@@ -275,7 +261,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // FIX #1: guard seekable
     private fun seekOnTheFly(targetMs: Long, showControllerAfter: Boolean) {
         val exo = player ?: return
 
@@ -437,7 +422,6 @@ class MainActivity : AppCompatActivity() {
                 scrubOriginPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                 scrubTargetPositionMs = scrubOriginPositionMs
 
-                // FIX #2: speed 2x, pitch 1.0f (audio normal)
                 exoPlayer.playbackParameters = PlaybackParameters(2.0f, 1.0f)
                 suppressPlayerControllerDuringGesture()
                 binding.tvGestureHud.text = "2x >>  |  Swipe left/right to seek"
@@ -481,7 +465,6 @@ class MainActivity : AppCompatActivity() {
         })
 
         binding.playerView.setOnTouchListener { view, event ->
-            // FIX #3: konsumsi semua touch event agar PlayerView built-in tap tidak jalan
             gestureDetector.onTouchEvent(event)
 
             if (isScreenLocked) {
@@ -534,7 +517,6 @@ class MainActivity : AppCompatActivity() {
                             binding.tvGestureHud.visibility = View.VISIBLE
                             hudHandler.removeCallbacks(hideHudRunnable)
 
-                            // FIX #2 (Opsi B): live seek throttle 350ms
                             val nowElapsed = SystemClock.elapsedRealtime()
                             if (nowElapsed - lastLiveSeekElapsedMs >= 350L) {
                                 lastLiveSeekElapsedMs = nowElapsed
@@ -619,14 +601,11 @@ class MainActivity : AppCompatActivity() {
         hudHandler.postDelayed(hideHudRunnable, 900L)
     }
 
-    // ============================================================
-    // COMPACT DIALOG: Aspect Ratio (2 kolom x 3 baris, 6 mode)
-    // ============================================================
     private fun showResizeModeDialog() {
         val dialog = Dialog(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = createGlassBackground(16)
+            setBackgroundResource(R.drawable.bg_dialog_translucent)
             setPadding(dp(14), dp(12), dp(14), dp(12))
         }
 
@@ -643,7 +622,6 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
         }
 
-        // 6 item → chunked(2) → 3 baris x 2 kolom (genap & simetris)
         resizeModes.chunked(2).forEach { rowItems ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -686,7 +664,7 @@ class MainActivity : AppCompatActivity() {
         dialog.setContentView(root)
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            setDimAmount(0.35f)
+            setDimAmount(0.25f)
             val baseW = binding.playerView.width.takeIf { it > 0 }
                 ?: resources.displayMetrics.widthPixels
             val dialogW = minOf(dp(300), (baseW * 0.72f).toInt()).coerceAtLeast(dp(220))
@@ -723,7 +701,7 @@ class MainActivity : AppCompatActivity() {
                 val targetRatio = when (label) {
                     "4x3" -> 4f / 3f
                     "16x9" -> 16f / 9f
-                    else -> 1f // 1x1 square
+                    else -> 1f
                 }
                 val sourceRatio = currentVideoAspectRatio.takeIf { it > 0f } ?: (16f / 9f)
 
@@ -740,9 +718,6 @@ class MainActivity : AppCompatActivity() {
         showGestureHud(label)
     }
 
-    // ============================================================
-    // COMPACT DIALOG: Media Tracks (2 kolom kiri VIDEO / kanan AUDIO)
-    // ============================================================
     private fun buildTrackRow(label: String, selected: Boolean, onClick: () -> Unit): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -832,11 +807,10 @@ class MainActivity : AppCompatActivity() {
         val dialog = Dialog(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = createGlassBackground(16)
+            setBackgroundResource(R.drawable.bg_dialog_translucent)
             setPadding(dp(14), dp(12), dp(14), dp(12))
         }
 
-        // Title + close row
         val titleRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -988,7 +962,7 @@ class MainActivity : AppCompatActivity() {
         dialog.setContentView(root)
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            setDimAmount(0.35f)
+            setDimAmount(0.25f)
             val baseW = binding.playerView.width.takeIf { it > 0 }
                 ?: resources.displayMetrics.widthPixels
             val dialogW = minOf(dp(420), (baseW * 0.78f).toInt()).coerceAtLeast(dp(260))
@@ -1155,7 +1129,6 @@ class MainActivity : AppCompatActivity() {
                 .setSeekForwardIncrementMs(5000L)
                 .build()
 
-            // FIX #1: EXACT agar seek ±5s presisi
             exoPlayer.setSeekParameters(SeekParameters.EXACT)
 
             exoPlayer.addListener(object : Player.Listener {
