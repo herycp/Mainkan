@@ -1,12 +1,16 @@
 package com.example.drmstreamer
 
+import android.app.Dialog
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.ColorDrawable
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -14,19 +18,17 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.text.Spannable
-import android.text.SpannableString
-import android.text.style.ForegroundColorSpan
-import android.text.style.RelativeSizeSpan
-import android.text.style.StyleSpan
+import android.text.TextUtils
 import android.util.Rational
 import android.view.GestureDetector
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.ImageButton
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -89,12 +91,14 @@ class MainActivity : AppCompatActivity() {
     private var currentVideoHeight: Int = 0
     private var currentProgramTitle: String? = null
 
+    // 6 mode (genap) agar grid 2 kolom x 3 baris rapi
     private val resizeModes = listOf(
         "Fit",
         "Zoom",
         "Fill",
         "4x3",
-        "16x9"
+        "16x9",
+        "1x1"
     )
 
     private val hudHandler = Handler(Looper.getMainLooper())
@@ -186,6 +190,41 @@ class MainActivity : AppCompatActivity() {
         window?.setDimAmount(0.25f)
     }
 
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun createGlassBackground(cornerDp: Int = 16): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(cornerDp).toFloat()
+            setColor(0xD9141414.toInt())
+            setStroke(dp(1), 0x33FFFFFF)
+        }
+    }
+
+    private fun createSelectableRowBg(selected: Boolean): StateListDrawable {
+        val pressed = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(8).toFloat()
+            setColor(0x33FFFFFF)
+            setStroke(dp(1), 0x66FFFFFF)
+        }
+        val normal = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(8).toFloat()
+            if (selected) {
+                setColor(0x2AFFFFFF)
+                setStroke(dp(1), 0x55FFFFFF)
+            } else {
+                setColor(Color.TRANSPARENT)
+                setStroke(0, Color.TRANSPARENT)
+            }
+        }
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), pressed)
+            addState(intArrayOf(), normal)
+        }
+    }
+
     private fun suppressPlayerControllerDuringGesture() {
         binding.playerView.controllerShowTimeoutMs = 0
         binding.playerView.hideController()
@@ -204,7 +243,7 @@ class MainActivity : AppCompatActivity() {
             isFastForwarding2x = false
             isScrubbingByLongPress = false
             lastLiveSeekElapsedMs = 0L
-            // FIX #2: pitch 1.0f = normal (hindari chipmunk)
+            // FIX #2: pitch 1.0f = normal
             player?.playbackParameters = PlaybackParameters(1.0f, 1.0f)
             binding.tvGestureHud.visibility = View.GONE
             restorePlayerControllerTimeout()
@@ -236,7 +275,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // FIX #1: guard seekable + pesan informatif
+    // FIX #1: guard seekable
     private fun seekOnTheFly(targetMs: Long, showControllerAfter: Boolean) {
         val exo = player ?: return
 
@@ -398,7 +437,7 @@ class MainActivity : AppCompatActivity() {
                 scrubOriginPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                 scrubTargetPositionMs = scrubOriginPositionMs
 
-                // FIX #2: speed 2x, pitch 1.0f (audio normal, tidak chipmunk)
+                // FIX #2: speed 2x, pitch 1.0f (audio normal)
                 exoPlayer.playbackParameters = PlaybackParameters(2.0f, 1.0f)
                 suppressPlayerControllerDuringGesture()
                 binding.tvGestureHud.text = "2x >>  |  Swipe left/right to seek"
@@ -442,9 +481,7 @@ class MainActivity : AppCompatActivity() {
         })
 
         binding.playerView.setOnTouchListener { view, event ->
-            // FIX #3: Selalu feed GestureDetector di awal, lalu return true konsisten
-            // Return true mencegah PlayerView.onTouchEvent() built-in (show/hide controller)
-            // sehingga double-tap tidak memicu single-tap flicker.
+            // FIX #3: konsumsi semua touch event agar PlayerView built-in tap tidak jalan
             gestureDetector.onTouchEvent(event)
 
             if (isScreenLocked) {
@@ -474,7 +511,6 @@ class MainActivity : AppCompatActivity() {
                         if (!isScrubbingByLongPress && abs(dpMoved) >= 8f) {
                             isScrubbingByLongPress = true
                             lastLiveSeekElapsedMs = 0L
-                            // FIX #2: reset playback ke normal + pitch normal
                             player?.playbackParameters = PlaybackParameters(1.0f, 1.0f)
                         }
 
@@ -490,7 +526,6 @@ class MainActivity : AppCompatActivity() {
                             }
                             scrubTargetPositionMs = clampedTarget
 
-                            // UI update real-time (tidak di-throttle)
                             syncTimeBarImmediate(clampedTarget)
                             val diffSec = (clampedTarget - scrubOriginPositionMs) / 1000L
                             val sign = if (diffSec >= 0) "+" else ""
@@ -499,7 +534,7 @@ class MainActivity : AppCompatActivity() {
                             binding.tvGestureHud.visibility = View.VISIBLE
                             hudHandler.removeCallbacks(hideHudRunnable)
 
-                            // FIX #2 (Opsi B): live seek, di-throttle 350ms
+                            // FIX #2 (Opsi B): live seek throttle 350ms
                             val nowElapsed = SystemClock.elapsedRealtime()
                             if (nowElapsed - lastLiveSeekElapsedMs >= 350L) {
                                 lastLiveSeekElapsedMs = nowElapsed
@@ -543,7 +578,6 @@ class MainActivity : AppCompatActivity() {
                         isFastForwarding2x = false
                         isScrubbingByLongPress = false
                         lastLiveSeekElapsedMs = 0L
-                        // FIX #2: reset normal speed + pitch
                         player?.playbackParameters = PlaybackParameters(1.0f, 1.0f)
 
                         if (shouldSeek) {
@@ -562,7 +596,6 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-            // FIX #3: konsumsi semua event (block PlayerView built-in tap handler)
             true
         }
     }
@@ -586,17 +619,80 @@ class MainActivity : AppCompatActivity() {
         hudHandler.postDelayed(hideHudRunnable, 900L)
     }
 
+    // ============================================================
+    // COMPACT DIALOG: Aspect Ratio (2 kolom x 3 baris, 6 mode)
+    // ============================================================
     private fun showResizeModeDialog() {
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(getString(R.string.resize_button))
-            .setSingleChoiceItems(resizeModes.toTypedArray(), resizeModeIndex) { dlg, which ->
-                resizeModeIndex = which
-                applyResizeMode(which)
-                dlg.dismiss()
+        val dialog = Dialog(this)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = createGlassBackground(16)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+
+        val title = TextView(this).apply {
+            text = getString(R.string.resize_button)
+            textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(dp(4), 0, dp(4), dp(8))
+        }
+        root.addView(title)
+
+        val gridContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        // 6 item → chunked(2) → 3 baris x 2 kolom (genap & simetris)
+        resizeModes.chunked(2).forEach { rowItems ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
             }
-            .create()
+            rowItems.forEach { label ->
+                val index = resizeModes.indexOf(label)
+                val selected = index == resizeModeIndex
+                val cell = TextView(this).apply {
+                    text = if (selected) "✓  $label" else label
+                    textSize = 13f
+                    gravity = Gravity.CENTER
+                    setTextColor(if (selected) Color.WHITE else 0xFFDDDDDD.toInt())
+                    setTypeface(typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
+                    setPadding(dp(10), dp(9), dp(10), dp(9))
+                    background = createSelectableRowBg(selected)
+                    isClickable = true
+                    isFocusable = true
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+                    ).apply {
+                        setMargins(dp(3), dp(3), dp(3), dp(3))
+                    }
+                    setOnClickListener {
+                        resizeModeIndex = index
+                        applyResizeMode(index)
+                        dialog.dismiss()
+                    }
+                }
+                row.addView(cell)
+            }
+            if (rowItems.size == 1) {
+                row.addView(View(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+                })
+            }
+            gridContainer.addView(row)
+        }
+        root.addView(gridContainer)
+
+        dialog.setContentView(root)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setDimAmount(0.35f)
+            val baseW = binding.playerView.width.takeIf { it > 0 }
+                ?: resources.displayMetrics.widthPixels
+            val dialogW = minOf(dp(300), (baseW * 0.72f).toInt()).coerceAtLeast(dp(220))
+            setLayout(dialogW, WindowManager.LayoutParams.WRAP_CONTENT)
+        }
         dialog.show()
-        dialog.applyTranslucentDarkStyle()
     }
 
     private fun applyResizeMode(index: Int) {
@@ -622,9 +718,13 @@ class MainActivity : AppCompatActivity() {
                 surface.scaleY = 1f
             }
 
-            "4x3", "16x9" -> {
+            "4x3", "16x9", "1x1" -> {
                 binding.playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                val targetRatio = if (label == "4x3") 4f / 3f else 16f / 9f
+                val targetRatio = when (label) {
+                    "4x3" -> 4f / 3f
+                    "16x9" -> 16f / 9f
+                    else -> 1f // 1x1 square
+                }
                 val sourceRatio = currentVideoAspectRatio.takeIf { it > 0f } ?: (16f / 9f)
 
                 if (targetRatio < sourceRatio) {
@@ -641,180 +741,260 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ============================================================
-    // NEW: Media Track Selector dengan section VIDEO/AUDIO + Auto
+    // COMPACT DIALOG: Media Tracks (2 kolom kiri VIDEO / kanan AUDIO)
     // ============================================================
-    private fun showMediaTrackDialog() {
-        val exoPlayer = player ?: return
-        val groups = exoPlayer.currentTracks.groups
-
-        data class TrackEntry(
-            val type: Int,
-            val groupIdx: Int,
-            val trackIdx: Int,
-            val label: String,
-            val isSelected: Boolean
-        )
-
-        val videoTracks = mutableListOf<TrackEntry>()
-        val audioTracks = mutableListOf<TrackEntry>()
-
-        groups.forEachIndexed { gIdx, group ->
-            if (group.type == C.TRACK_TYPE_VIDEO || group.type == C.TRACK_TYPE_AUDIO) {
-                for (tIdx in 0 until group.length) {
-                    val fmt = group.getTrackFormat(tIdx)
-
-                    val res = if (fmt.width > 0 && fmt.height > 0) "${fmt.width}x${fmt.height}" else ""
-                    val channels = if (group.type == C.TRACK_TYPE_AUDIO && fmt.channelCount > 0) {
-                        when (fmt.channelCount) {
-                            1 -> "mono"
-                            2 -> "stereo"
-                            6 -> "5.1"
-                            8 -> "7.1"
-                            else -> "${fmt.channelCount}ch"
-                        }
-                    } else ""
-                    val lang = fmt.language?.takeIf { it.isNotBlank() && it != "und" }
-                    val label = fmt.label?.takeIf { it.isNotBlank() }
-
-                    val parts = listOfNotNull(
-                        res.takeIf { it.isNotEmpty() },
-                        channels.takeIf { it.isNotEmpty() },
-                        lang?.let { "[$it]" },
-                        label
-                    )
-                    val desc = parts.joinToString(" ").ifEmpty { "Track ${tIdx + 1}" }
-
-                    val entry = TrackEntry(
-                        type = group.type,
-                        groupIdx = gIdx,
-                        trackIdx = tIdx,
-                        label = desc,
-                        isSelected = group.isTrackSelected(tIdx)
-                    )
-                    if (group.type == C.TRACK_TYPE_VIDEO) videoTracks.add(entry)
-                    else audioTracks.add(entry)
-                }
+    private fun buildTrackRow(label: String, selected: Boolean, onClick: () -> Unit): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            background = createSelectableRowBg(selected)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(0, dp(2), 0, dp(2))
             }
         }
+        val indicator = TextView(this).apply {
+            text = if (selected) "✓" else ""
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(dp(18), LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        val title = TextView(this).apply {
+            text = label
+            textSize = 13f
+            setTextColor(if (selected) Color.WHITE else 0xFFDDDDDD.toInt())
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        row.addView(indicator)
+        row.addView(title)
+        return row
+    }
 
+    private fun showMediaTrackDialog() {
+        val exoPlayer = player ?: return
+
+        data class TrackEntry(
+            val groupIdx: Int,
+            val trackIdx: Int,
+            val label: String
+        )
+
+        fun collectTrackLabels(): Pair<List<TrackEntry>, List<TrackEntry>> {
+            val currentPlayer = player ?: return emptyList<TrackEntry>() to emptyList()
+            val v = mutableListOf<TrackEntry>()
+            val a = mutableListOf<TrackEntry>()
+            currentPlayer.currentTracks.groups.forEachIndexed { gIdx, group ->
+                if (group.type == C.TRACK_TYPE_VIDEO || group.type == C.TRACK_TYPE_AUDIO) {
+                    for (tIdx in 0 until group.length) {
+                        val fmt = group.getTrackFormat(tIdx)
+                        val res = if (fmt.width > 0 && fmt.height > 0) "${fmt.width}x${fmt.height}" else ""
+                        val channels = if (group.type == C.TRACK_TYPE_AUDIO && fmt.channelCount > 0) {
+                            when (fmt.channelCount) {
+                                1 -> "mono"
+                                2 -> "stereo"
+                                6 -> "5.1"
+                                8 -> "7.1"
+                                else -> "${fmt.channelCount}ch"
+                            }
+                        } else ""
+                        val lang = fmt.language?.takeIf { it.isNotBlank() && it != "und" }
+                        val label = fmt.label?.takeIf { it.isNotBlank() }
+                        val parts = listOfNotNull(
+                            res.takeIf { it.isNotEmpty() },
+                            channels.takeIf { it.isNotEmpty() },
+                            lang?.let { "[$it]" },
+                            label
+                        )
+                        val desc = parts.joinToString(" ").ifEmpty { "Track ${tIdx + 1}" }
+                        val entry = TrackEntry(gIdx, tIdx, desc)
+                        if (group.type == C.TRACK_TYPE_VIDEO) v.add(entry) else a.add(entry)
+                    }
+                }
+            }
+            return v to a
+        }
+
+        val (videoTracks, audioTracks) = collectTrackLabels()
         if (videoTracks.isEmpty() && audioTracks.isEmpty()) {
             Toast.makeText(this, "No audio/video tracks available", Toast.LENGTH_SHORT).show()
             return
         }
 
-        val params = exoPlayer.trackSelectionParameters
-        val hasVideoOverride = groups.any {
-            it.type == C.TRACK_TYPE_VIDEO && params.overrides.containsKey(it.mediaTrackGroup)
-        }
-        val hasAudioOverride = groups.any {
-            it.type == C.TRACK_TYPE_AUDIO && params.overrides.containsKey(it.mediaTrackGroup)
-        }
-
-        val labels = mutableListOf<CharSequence>()
-        val actions = mutableListOf<(() -> Unit)?>()
-
-        fun addHeader(title: String) {
-            labels.add(SpannableString(title).apply {
-                setSpan(StyleSpan(Typeface.BOLD), 0, length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-                setSpan(RelativeSizeSpan(0.75f), 0, length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-                setSpan(ForegroundColorSpan(0xFFB0B0B0.toInt()), 0, length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
-            })
-            actions.add(null) // header = non-clickable
+        val dialog = Dialog(this)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = createGlassBackground(16)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
         }
 
-        fun addOption(text: String, selected: Boolean, onClick: () -> Unit) {
-            val prefix = if (selected) "✓  " else "      "
-            labels.add(prefix + text)
-            actions.add(onClick)
+        // Title + close row
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), 0, dp(2), dp(8))
+        }
+        val title = TextView(this).apply {
+            text = getString(R.string.trek_button)
+            textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnClose = TextView(this).apply {
+            text = "✕"
+            textSize = 15f
+            setTextColor(0xFFCCCCCC.toInt())
+            setPadding(dp(10), dp(4), dp(4), dp(4))
+            isClickable = true
+            setOnClickListener { dialog.dismiss() }
+        }
+        titleRow.addView(title)
+        titleRow.addView(btnClose)
+        root.addView(titleRow)
+
+        val videoListContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val audioListContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
         }
 
-        // ---------- VIDEO SECTION ----------
-        if (videoTracks.isNotEmpty()) {
-            addHeader("VIDEO")
-
-            // Auto hanya ditampilkan bila ada >1 track video
-            if (videoTracks.size > 1) {
-                addOption("Auto (adaptive)", !hasVideoOverride) {
-                    val current = player ?: return@addOption
-                    current.trackSelectionParameters = current.trackSelectionParameters
-                        .buildUpon()
-                        .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                        .build()
-                    showGestureHud("Video: Auto")
-                }
+        fun buildColumn(header: String, container: LinearLayout, isVideo: Boolean) {
+            container.removeAllViews()
+            val currentPlayer = player ?: return
+            val params = currentPlayer.trackSelectionParameters
+            val trackType = if (isVideo) C.TRACK_TYPE_VIDEO else C.TRACK_TYPE_AUDIO
+            val tracks = if (isVideo) videoTracks else audioTracks
+            val hasOverride = currentPlayer.currentTracks.groups.any {
+                it.type == trackType && params.overrides.containsKey(it.mediaTrackGroup)
             }
 
-            videoTracks.forEach { track ->
-                val isCurrent = if (videoTracks.size == 1) true else (hasVideoOverride && track.isSelected)
-                addOption(track.label, isCurrent) {
-                    val current = player ?: return@addOption
-                    val group = current.currentTracks.groups.getOrNull(track.groupIdx) ?: return@addOption
-                    val override = TrackSelectionOverride(group.mediaTrackGroup, listOf(track.trackIdx))
-                    current.trackSelectionParameters = current.trackSelectionParameters
-                        .buildUpon()
-                        .setOverrideForType(override)
-                        .build()
+            val headerView = TextView(this).apply {
+                text = header
+                textSize = 11f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(0xFFA8A8A8.toInt())
+                setPadding(dp(6), dp(2), dp(6), dp(4))
+            }
+            container.addView(headerView)
 
-                    val fmt = group.getTrackFormat(track.trackIdx)
-                    if (fmt.width > 0 && fmt.height > 0) {
-                        currentVideoWidth = fmt.width
-                        currentVideoHeight = fmt.height
-                        updateHeaderLabels()
+            if (tracks.isEmpty()) {
+                val empty = TextView(this).apply {
+                    text = "—"
+                    textSize = 13f
+                    setTextColor(0xFF777777.toInt())
+                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                }
+                container.addView(empty)
+                return
+            }
+
+            if (tracks.size > 1) {
+                val autoSelected = !hasOverride
+                container.addView(buildTrackRow("Auto (adaptive)", autoSelected) {
+                    val p = player ?: return@buildTrackRow
+                    p.trackSelectionParameters = p.trackSelectionParameters
+                        .buildUpon()
+                        .clearOverridesOfType(trackType)
+                        .build()
+                    showGestureHud(if (isVideo) "Video: Auto" else "Audio: Auto")
+                    buildColumn(header, container, isVideo)
+                })
+            }
+
+            tracks.forEach { track ->
+                val group = currentPlayer.currentTracks.groups.getOrNull(track.groupIdx)
+                val override = group?.let { params.overrides[it.mediaTrackGroup] }
+                val selected = if (tracks.size == 1) {
+                    true
+                } else {
+                    hasOverride && override?.trackIndices?.contains(track.trackIdx) == true
+                }
+                container.addView(buildTrackRow(track.label, selected) {
+                    val p = player ?: return@buildTrackRow
+                    val grp = p.currentTracks.groups.getOrNull(track.groupIdx) ?: return@buildTrackRow
+                    val overrideObj = TrackSelectionOverride(grp.mediaTrackGroup, listOf(track.trackIdx))
+                    p.trackSelectionParameters = p.trackSelectionParameters
+                        .buildUpon()
+                        .setOverrideForType(overrideObj)
+                        .build()
+                    if (isVideo) {
+                        val fmt = grp.getTrackFormat(track.trackIdx)
+                        if (fmt.width > 0 && fmt.height > 0) {
+                            currentVideoWidth = fmt.width
+                            currentVideoHeight = fmt.height
+                            updateHeaderLabels()
+                        }
                     }
-                    showGestureHud("Video: ${track.label}")
-                }
+                    showGestureHud((if (isVideo) "Video: " else "Audio: ") + track.label)
+                    buildColumn(header, container, isVideo)
+                })
             }
         }
 
-        // ---------- AUDIO SECTION ----------
-        if (audioTracks.isNotEmpty()) {
-            addHeader("AUDIO")
+        buildColumn("VIDEO", videoListContainer, true)
+        buildColumn("AUDIO", audioListContainer, false)
 
-            if (audioTracks.size > 1) {
-                addOption("Auto (adaptive)", !hasAudioOverride) {
-                    val current = player ?: return@addOption
-                    current.trackSelectionParameters = current.trackSelectionParameters
-                        .buildUpon()
-                        .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
-                        .build()
-                    showGestureHud("Audio: Auto")
-                }
-            }
+        val baseH = binding.playerView.height.takeIf { it > 0 }
+            ?: resources.displayMetrics.heightPixels
+        val columnMaxH = minOf(dp(210), (baseH * 0.55f).toInt()).coerceAtLeast(dp(90))
 
-            audioTracks.forEach { track ->
-                val isCurrent = if (audioTracks.size == 1) true else (hasAudioOverride && track.isSelected)
-                addOption(track.label, isCurrent) {
-                    val current = player ?: return@addOption
-                    val group = current.currentTracks.groups.getOrNull(track.groupIdx) ?: return@addOption
-                    val override = TrackSelectionOverride(group.mediaTrackGroup, listOf(track.trackIdx))
-                    current.trackSelectionParameters = current.trackSelectionParameters
-                        .buildUpon()
-                        .setOverrideForType(override)
-                        .build()
-                    showGestureHud("Audio: ${track.label}")
-                }
+        val videoScroll = object : ScrollView(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val spec = MeasureSpec.makeMeasureSpec(columnMaxH, MeasureSpec.AT_MOST)
+                super.onMeasure(widthMeasureSpec, spec)
             }
+        }.apply {
+            isVerticalScrollBarEnabled = false
+            addView(videoListContainer)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
-        // Adapter: header (null action) → non-clickable, no ripple
-        val adapter = object : ArrayAdapter<CharSequence>(
-            this, android.R.layout.simple_list_item_1, labels
-        ) {
-            override fun areAllItemsEnabled(): Boolean = false
-            override fun isEnabled(position: Int): Boolean = actions[position] != null
+        val audioScroll = object : ScrollView(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val spec = MeasureSpec.makeMeasureSpec(columnMaxH, MeasureSpec.AT_MOST)
+                super.onMeasure(widthMeasureSpec, spec)
+            }
+        }.apply {
+            isVerticalScrollBarEnabled = false
+            addView(audioListContainer)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(getString(R.string.trek_button))
-            .setAdapter(adapter) { dlg, which ->
-                actions.getOrNull(which)?.let {
-                    it.invoke()
-                    dlg.dismiss()
-                }
+        val columnsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+        }
+        columnsRow.addView(videoScroll)
+        columnsRow.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(1), LinearLayout.LayoutParams.MATCH_PARENT).apply {
+                marginStart = dp(8)
+                marginEnd = dp(8)
             }
-            .create()
+            setBackgroundColor(0x33FFFFFF)
+        })
+        columnsRow.addView(audioScroll)
+        root.addView(columnsRow)
+
+        dialog.setContentView(root)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setDimAmount(0.35f)
+            val baseW = binding.playerView.width.takeIf { it > 0 }
+                ?: resources.displayMetrics.widthPixels
+            val dialogW = minOf(dp(420), (baseW * 0.78f).toInt()).coerceAtLeast(dp(260))
+            setLayout(dialogW, WindowManager.LayoutParams.WRAP_CONTENT)
+        }
         dialog.show()
-        dialog.applyTranslucentDarkStyle()
     }
 
     private fun showSubtitleOptionsDialog() {
@@ -955,14 +1135,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun buildBufferLoadControl(): DefaultLoadControl {
-        // Menyimpan buffer ke depan & ke belakang (~5 menit = 300_000 ms) agar seek dalam jangkauan buffer lebih cepat
         return DefaultLoadControl.Builder()
             .setBackBuffer(300_000, true)
             .setBufferDurationsMs(
-                30_000,   // minBufferMs
-                300_000,  // maxBufferMs (~5 menit ke depan)
-                1_200,    // bufferForPlaybackMs (mulai/lanjut cepat)
-                2_500     // bufferForPlaybackAfterRebufferMs
+                30_000,
+                300_000,
+                1_200,
+                2_500
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -976,7 +1155,7 @@ class MainActivity : AppCompatActivity() {
                 .setSeekForwardIncrementMs(5000L)
                 .build()
 
-            // FIX #1: EXACT agar seek ±5s presisi (tidak snap ke keyframe lain)
+            // FIX #1: EXACT agar seek ±5s presisi
             exoPlayer.setSeekParameters(SeekParameters.EXACT)
 
             exoPlayer.addListener(object : Player.Listener {
@@ -1005,7 +1184,7 @@ class MainActivity : AppCompatActivity() {
                             (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio) / videoSize.height.toFloat()
                         updateHeaderLabels()
                         val currentLabel = resizeModes.getOrNull(resizeModeIndex)
-                        if (currentLabel == "4x3" || currentLabel == "16x9") {
+                        if (currentLabel == "4x3" || currentLabel == "16x9" || currentLabel == "1x1") {
                             applyResizeMode(resizeModeIndex)
                         }
                     }
