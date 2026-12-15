@@ -1,6 +1,8 @@
 <resources>
     <style name="Theme.DrmStreamer" parent="Theme.Material3.Dark.NoActionBar">
         <item name="android:windowBackground">#000000</item>
+        <item name="android:statusBarColor">#000000</item>
+        <item name="android:navigationBarColor">#000000</item>
         <item name="alertDialogTheme">@style/ThemeOverlay.DrmStreamer.TranslucentDialog</item>
     </style>
 

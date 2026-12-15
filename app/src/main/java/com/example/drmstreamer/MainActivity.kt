@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.Color
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -113,6 +114,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun enableCutoutAndEdgeToEdge() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.BLACK
+        window.navigationBarColor = Color.BLACK
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes = window.attributes.apply {
                 layoutInDisplayCutoutMode =
@@ -406,17 +409,18 @@ class MainActivity : AppCompatActivity() {
             }
 
             "3:4", "16:9" -> {
+                // Mulai dari RESIZE_MODE_FIT agar ukuran dasar selalu pas di dalam layar,
+                // lalu sesuaikan rasio target dengan mengecilkan sumbu yang melebihi rasio (<= 1f)
                 binding.playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 val targetRatio = if (label == "3:4") 3f / 4f else 16f / 9f
                 val sourceRatio = currentVideoAspectRatio.takeIf { it > 0f } ?: (16f / 9f)
-                val ratioDiff = targetRatio / sourceRatio
 
-                if (ratioDiff >= 1f) {
-                    surface.scaleX = ratioDiff.coerceIn(0.3f, 3.0f)
+                if (targetRatio < sourceRatio) {
+                    surface.scaleX = (targetRatio / sourceRatio).coerceIn(0.25f, 1.0f)
                     surface.scaleY = 1f
                 } else {
                     surface.scaleX = 1f
-                    surface.scaleY = (1f / ratioDiff).coerceIn(0.3f, 3.0f)
+                    surface.scaleY = (sourceRatio / targetRatio).coerceIn(0.25f, 1.0f)
                 }
             }
         }
