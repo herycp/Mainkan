@@ -55,7 +55,7 @@
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- Top-right actions: PiP & Fullscreen -->
+    <!-- Top-right actions: PiP & Fullscreen (icon-only, long-click shows hint) -->
     <LinearLayout
         android:id="@+id/topRightActions"
         android:layout_width="wrap_content"
@@ -89,7 +89,7 @@
             android:src="@drawable/ic_fullscreen" />
     </LinearLayout>
 
-    <!-- Center controls: sizes & spacing dynamically adapted for Portrait vs Landscape -->
+    <!-- Center controls: large -5s, Play/Pause, +5s -->
     <LinearLayout
         android:id="@+id/centerSeekBar"
         android:layout_width="wrap_content"
@@ -103,37 +103,37 @@
 
         <ImageButton
             android:id="@+id/btnRew5"
-            android:layout_width="116dp"
-            android:layout_height="116dp"
+            android:layout_width="124dp"
+            android:layout_height="124dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/rew_5s"
-            android:padding="10dp"
+            android:padding="6dp"
             android:scaleType="fitCenter"
             android:src="@drawable/ic_replay_5" />
 
         <ImageButton
             android:id="@+id/btnPlayPause"
-            android:layout_width="128dp"
-            android:layout_height="128dp"
-            android:layout_marginHorizontal="52dp"
+            android:layout_width="136dp"
+            android:layout_height="136dp"
+            android:layout_marginHorizontal="56dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/play_pause_button"
-            android:padding="12dp"
+            android:padding="8dp"
             android:scaleType="fitCenter"
             android:src="@drawable/ic_pause_big" />
 
         <ImageButton
             android:id="@+id/btnFwd5"
-            android:layout_width="116dp"
-            android:layout_height="116dp"
+            android:layout_width="124dp"
+            android:layout_height="124dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/fwd_5s"
-            android:padding="10dp"
+            android:padding="6dp"
             android:scaleType="fitCenter"
             android:src="@drawable/ic_forward_5" />
     </LinearLayout>
 
-    <!-- Progress bar & time -->
+    <!-- Progress bar & time (slim bar thickness matching reference) -->
     <LinearLayout
         android:id="@+id/progressRow"
         android:layout_width="0dp"
