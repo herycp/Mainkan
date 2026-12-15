@@ -36,6 +36,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.VideoSize
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm
@@ -44,6 +45,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.TimeBar
 import com.example.drmstreamer.databinding.ActivityMainBinding
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -81,8 +83,8 @@ class MainActivity : AppCompatActivity() {
         "Fit",
         "Zoom",
         "Fill",
-        "4:3",
-        "16:9"
+        "4x3",
+        "16x9"
     )
 
     private val hudHandler = Handler(Looper.getMainLooper())
@@ -175,6 +177,32 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun syncTimeBarImmediate(positionMs: Long) {
+        val exo = player ?: return
+        val clampedPos = positionMs.coerceAtLeast(0L)
+        val duration = exo.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
+        val buffered = exo.bufferedPosition.coerceAtLeast(clampedPos)
+
+        binding.playerView.findViewById<TextView>(androidx.media3.ui.R.id.exo_position)?.text =
+            formatTimeMs(clampedPos)
+        binding.playerView.findViewById<TimeBar>(androidx.media3.ui.R.id.exo_progress)?.apply {
+            setPosition(clampedPos)
+            setBufferedPosition(buffered)
+            if (duration > 0L) {
+                setDuration(duration)
+            }
+        }
+    }
+
+    private fun seekImmediatelyAndSync(targetMs: Long) {
+        val exo = player ?: return
+        val duration = exo.duration.takeIf { it > 0L && it != C.TIME_UNSET }
+        val clamped = if (duration != null) targetMs.coerceIn(0L, duration) else targetMs.coerceAtLeast(0L)
+        exo.seekTo(clamped)
+        syncTimeBarImmediate(clamped)
+        binding.playerView.showController()
+    }
+
     private fun updateHeaderLabels() {
         val pv = binding.playerView
         val tvChannelRes = pv.findViewById<TextView>(R.id.tvChannelResolution)
@@ -182,7 +210,7 @@ class MainActivity : AppCompatActivity() {
 
         val channelName = currentChannel?.title?.takeIf { it.isNotBlank() } ?: "Stream"
         val resText = if (currentVideoWidth > 0 && currentVideoHeight > 0) {
-            " - ${currentVideoWidth}�${currentVideoHeight}"
+            " - ${currentVideoWidth}x${currentVideoHeight}"
         } else {
             ""
         }
@@ -233,7 +261,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         pv.findViewById<ImageButton>(R.id.btnRew5)?.setOnClickListener {
-            player?.seekBack()
+            val cur = player?.currentPosition ?: 0L
+            seekImmediatelyAndSync(cur - 5000L)
             showGestureHud("<<< -5s")
         }
 
@@ -247,7 +276,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         pv.findViewById<ImageButton>(R.id.btnFwd5)?.setOnClickListener {
-            player?.seekForward()
+            val cur = player?.currentPosition ?: 0L
+            seekImmediatelyAndSync(cur + 5000L)
             showGestureHud("+5s >>>")
         }
 
@@ -267,7 +297,7 @@ class MainActivity : AppCompatActivity() {
             showMediaTrackDialog()
         }
 
-        pv.findViewById<ImageButton>(R.id.btnSubtitle)?.setOnClickListener {
+        pv.findViewById<View>(R.id.actionSubtitle)?.setOnClickListener {
             showSubtitleOptionsDialog()
         }
 
@@ -316,11 +346,12 @@ class MainActivity : AppCompatActivity() {
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 if (isScreenLocked) return true
                 val width = binding.playerView.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+                val cur = player?.currentPosition ?: 0L
                 if (e.x < width * 0.45f) {
-                    player?.seekBack()
+                    seekImmediatelyAndSync(cur - 5000L)
                     showGestureHud("<<< -5s")
                 } else if (e.x > width * 0.55f) {
-                    player?.seekForward()
+                    seekImmediatelyAndSync(cur + 5000L)
                     showGestureHud("+5s >>>")
                 }
                 return true
@@ -384,6 +415,8 @@ class MainActivity : AppCompatActivity() {
                                 rawTarget.coerceAtLeast(0L)
                             }
                             scrubTargetPositionMs = clampedTarget
+                            syncTimeBarImmediate(clampedTarget)
+
                             val diffSec = (clampedTarget - scrubOriginPositionMs) / 1000L
                             val sign = if (diffSec >= 0) "+" else ""
                             binding.tvGestureHud.text =
@@ -430,7 +463,7 @@ class MainActivity : AppCompatActivity() {
                         player?.playbackParameters = PlaybackParameters(1.0f)
 
                         if (shouldSeek) {
-                            player?.seekTo(targetMs)
+                            seekImmediatelyAndSync(targetMs)
                             showGestureHud(formatTimeMs(targetMs))
                         } else {
                             binding.tvGestureHud.visibility = View.GONE
@@ -502,9 +535,9 @@ class MainActivity : AppCompatActivity() {
                 surface.scaleY = 1f
             }
 
-            "4:3", "16:9" -> {
+            "4x3", "16x9" -> {
                 binding.playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                val targetRatio = if (label == "4:3") 4f / 3f else 16f / 9f
+                val targetRatio = if (label == "4x3") 4f / 3f else 16f / 9f
                 val sourceRatio = currentVideoAspectRatio.takeIf { it > 0f } ?: (16f / 9f)
 
                 if (targetRatio < sourceRatio) {
@@ -531,7 +564,7 @@ class MainActivity : AppCompatActivity() {
                 val typeName = if (group.type == C.TRACK_TYPE_AUDIO) "Audio" else "Video"
                 for (tIdx in 0 until group.length) {
                     val fmt = group.getTrackFormat(tIdx)
-                    val res = if (fmt.width > 0 && fmt.height > 0) " ${fmt.width}�${fmt.height}" else ""
+                    val res = if (fmt.width > 0 && fmt.height > 0) " ${fmt.width}x${fmt.height}" else ""
                     val lang = fmt.language?.takeIf { it.isNotBlank() }?.let { " [$it]" } ?: ""
                     val labelName = fmt.label?.takeIf { it.isNotBlank() }?.let { " - $it" } ?: ""
                     val isSelected = group.isTrackSelected(tIdx)
@@ -711,9 +744,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun buildBufferLoadControl(): DefaultLoadControl {
+        return DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                15_000, // minBufferMs
+                50_000, // maxBufferMs
+                2_500,  // bufferForPlaybackMs
+                5_000   // bufferForPlaybackAfterRebufferMs
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+    }
+
     private fun ensurePlayerInitialized() {
         if (player == null) {
             val exoPlayer = ExoPlayer.Builder(this)
+                .setLoadControl(buildBufferLoadControl())
                 .setSeekBackIncrementMs(5000L)
                 .setSeekForwardIncrementMs(5000L)
                 .build()
@@ -730,8 +776,11 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
-                    binding.loadingSpinner.visibility =
-                        if (playbackState == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
+                    val isBuffering = playbackState == Player.STATE_BUFFERING
+                    binding.loadingSpinner.visibility = if (isBuffering) View.VISIBLE else View.GONE
+                    if (isBuffering) {
+                        showGestureHud("Buffering...")
+                    }
                 }
 
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -742,7 +791,7 @@ class MainActivity : AppCompatActivity() {
                             (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio) / videoSize.height.toFloat()
                         updateHeaderLabels()
                         val currentLabel = resizeModes.getOrNull(resizeModeIndex)
-                        if (currentLabel == "4:3" || currentLabel == "16:9") {
+                        if (currentLabel == "4x3" || currentLabel == "16x9") {
                             applyResizeMode(resizeModeIndex)
                         }
                     }

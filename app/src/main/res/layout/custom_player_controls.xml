@@ -89,7 +89,7 @@
             android:src="@drawable/ic_fullscreen" />
     </LinearLayout>
 
-    <!-- Center controls: -5s, Play/Pause, +5s -->
+    <!-- Center controls: -5s, Play/Pause, +5s (larger size) -->
     <LinearLayout
         android:id="@+id/centerSeekBar"
         android:layout_width="wrap_content"
@@ -103,32 +103,32 @@
 
         <ImageButton
             android:id="@+id/btnRew5"
-            android:layout_width="64dp"
-            android:layout_height="64dp"
+            android:layout_width="88dp"
+            android:layout_height="88dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/rew_5s"
-            android:padding="8dp"
+            android:padding="10dp"
             android:scaleType="centerInside"
             android:src="@drawable/ic_replay_5" />
 
         <ImageButton
             android:id="@+id/btnPlayPause"
-            android:layout_width="72dp"
-            android:layout_height="72dp"
-            android:layout_marginHorizontal="44dp"
+            android:layout_width="96dp"
+            android:layout_height="96dp"
+            android:layout_marginHorizontal="52dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/play_pause_button"
-            android:padding="8dp"
+            android:padding="10dp"
             android:scaleType="centerInside"
             android:src="@android:drawable/ic_media_pause" />
 
         <ImageButton
             android:id="@+id/btnFwd5"
-            android:layout_width="64dp"
-            android:layout_height="64dp"
+            android:layout_width="88dp"
+            android:layout_height="88dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/fwd_5s"
-            android:padding="8dp"
+            android:padding="10dp"
             android:scaleType="centerInside"
             android:src="@drawable/ic_forward_5" />
     </LinearLayout>
@@ -156,7 +156,7 @@
         <androidx.media3.ui.DefaultTimeBar
             android:id="@id/exo_progress"
             android:layout_width="0dp"
-            android:layout_height="24dp"
+            android:layout_height="26dp"
             android:layout_weight="1"
             android:layout_marginHorizontal="10dp" />
 
@@ -169,7 +169,7 @@
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- Bottom controls: Lock, Aspect Ratio, Source, Tracks -->
+    <!-- Bottom controls: Lock, Aspect Ratio, Source, Tracks, Subtitles -->
     <LinearLayout
         android:id="@+id/bottomActions"
         android:layout_width="0dp"
@@ -187,7 +187,7 @@
             android:id="@+id/actionLock"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="14dp"
+            android:layout_marginHorizontal="10dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:clickable="true"
             android:focusable="true"
@@ -204,7 +204,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
+                android:layout_marginStart="5dp"
                 android:text="@string/lock_button"
                 android:textColor="#FFFFFF"
                 android:textSize="13sp"
@@ -216,7 +216,7 @@
             android:id="@+id/actionResizeMode"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="14dp"
+            android:layout_marginHorizontal="10dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:clickable="true"
             android:focusable="true"
@@ -233,7 +233,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
+                android:layout_marginStart="5dp"
                 android:text="@string/resize_button"
                 android:textColor="#FFFFFF"
                 android:textSize="13sp"
@@ -245,7 +245,7 @@
             android:id="@+id/actionPlaylist"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="14dp"
+            android:layout_marginHorizontal="10dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:clickable="true"
             android:focusable="true"
@@ -263,19 +263,19 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
+                android:layout_marginStart="5dp"
                 android:text="@string/source_button"
                 android:textColor="#FFFFFF"
                 android:textSize="13sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- Tracks (Audio / Video / Subtitles) -->
+        <!-- Tracks -->
         <LinearLayout
             android:id="@+id/actionMediaTrack"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="14dp"
+            android:layout_marginHorizontal="10dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:clickable="true"
             android:focusable="true"
@@ -292,25 +292,41 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
+                android:layout_marginStart="5dp"
                 android:text="@string/trek_button"
                 android:textColor="#FFFFFF"
                 android:textSize="13sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- Quick Subtitle button if needed -->
-        <ImageButton
-            android:id="@+id/btnSubtitle"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
-            android:layout_marginStart="8dp"
+        <!-- Subtitles (restored & active) -->
+        <LinearLayout
+            android:id="@+id/actionSubtitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="10dp"
             android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/subtitle_button"
-            android:padding="6dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/ic_subtitles"
-            android:visibility="gone" />
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:padding="6dp">
+
+            <ImageView
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:contentDescription="@string/subtitle_button"
+                android:src="@drawable/ic_subtitles" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="5dp"
+                android:text="@string/subtitle_button"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+        </LinearLayout>
     </LinearLayout>
 
 </androidx.constraintlayout.widget.ConstraintLayout>
