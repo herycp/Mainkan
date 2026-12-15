@@ -5,12 +5,13 @@ plugins {
 
 android {
     namespace = "com.example.drmstreamer"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.example.drmstreamer"
-        minSdk = 23
-        targetSdk = 35
+        // minSdk 21 (Android 5.0) untuk jangkauan terluas; ubah ke 23 jika ingin standar Media3/DRM modern
+        minSdk = 21
+        targetSdk = 36
         versionCode = 1
         versionName = "1.0"
     }
@@ -22,10 +23,6 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    kotlinOptions {
-        jvmTarget = "17"
     }
 }
 
