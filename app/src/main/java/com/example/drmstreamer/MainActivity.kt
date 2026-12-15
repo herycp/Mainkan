@@ -18,6 +18,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.InputType
 import android.text.TextUtils
 import android.util.Rational
 import android.view.GestureDetector
@@ -203,6 +204,7 @@ class MainActivity : AppCompatActivity() {
         binding.playerView.useController = !isInPictureInPictureMode && !isScreenLocked
         binding.tvGestureHud.visibility = View.GONE
         binding.loadingSpinner.visibility = View.GONE
+        setCenterControlsVisible(true)
     }
 
     private fun AlertDialog.applyTranslucentDarkStyle() {
@@ -256,7 +258,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ============================================================
-    // Right-Side Playlist Drawer (Gambar 2 & 3)
+    // Right-Side Playlist Drawer
     // ============================================================
     private fun openPlaylistDrawer() {
         if (loadedChannels.size <= 1) return
@@ -312,7 +314,6 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            // Top row: thumbnail 16:9 + title/meta
             val topRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.TOP
@@ -385,7 +386,6 @@ class MainActivity : AppCompatActivity() {
             topRow.addView(textCol)
             itemRoot.addView(topRow)
 
-            // Description / stream info di bawah seperti gambar 3
             val tvDesc = TextView(this).apply {
                 text = "$hostStr\n${ch.streamUrl}"
                 textSize = 11f
@@ -398,6 +398,14 @@ class MainActivity : AppCompatActivity() {
 
             container.addView(itemRoot)
         }
+    }
+
+    // ============================================================
+    // Center controls visibility saat loading/buffering
+    // ============================================================
+    private fun setCenterControlsVisible(visible: Boolean) {
+        binding.playerView.findViewById<View>(R.id.centerSeekBar)?.visibility =
+            if (visible) View.VISIBLE else View.GONE
     }
 
     private fun suppressPlayerControllerDuringGesture() {
@@ -794,6 +802,9 @@ class MainActivity : AppCompatActivity() {
         hudHandler.postDelayed(hideHudRunnable, 900L)
     }
 
+    // ============================================================
+    // Compact Aspect Ratio Dialog (2 kolom x 3 baris)
+    // ============================================================
     private fun showResizeModeDialog() {
         val dialog = Dialog(this)
         val root = LinearLayout(this).apply {
@@ -911,6 +922,9 @@ class MainActivity : AppCompatActivity() {
         showGestureHud(label)
     }
 
+    // ============================================================
+    // Compact Media Track Dialog (2 kolom VIDEO/AUDIO)
+    // ============================================================
     private fun buildTrackRow(label: String, selected: Boolean, onClick: () -> Unit): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1164,8 +1178,11 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
+    // ============================================================
+    // Compact Subtitle Dialog
+    // ============================================================
     private fun showSubtitleOptionsDialog() {
-        val items = arrayOf(
+        val items = listOf(
             "Embedded Subtitles",
             "Local File (.srt / .vtt)",
             "Online URL (.srt / .vtt)",
@@ -1177,29 +1194,71 @@ class MainActivity : AppCompatActivity() {
             else -> 0
         }
 
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(getString(R.string.subtitle_button))
-            .setSingleChoiceItems(items, currentChecked) { dlg, which ->
-                dlg.dismiss()
-                when (which) {
-                    0 -> showEmbeddedSubtitlePicker()
-                    1 -> pickSubtitleFileLauncher.launch(arrayOf("*/*"))
-                    2 -> showSubtitleUrlDialog()
-                    3 -> {
-                        subtitleDisabledByUser = true
-                        externalSubtitleUri = null
-                        player?.trackSelectionParameters = player?.trackSelectionParameters
-                            ?.buildUpon()
-                            ?.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                            ?.build() ?: return@setSingleChoiceItems
-                        currentChannel?.let { playChannel(it) }
-                        showGestureHud("Sub OFF")
+        val dialog = Dialog(this)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_dialog_translucent)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+
+        val title = TextView(this).apply {
+            text = getString(R.string.subtitle_button)
+            textSize = 14f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(dp(4), 0, dp(4), dp(6))
+        }
+        root.addView(title)
+
+        items.forEachIndexed { index, label ->
+            val selected = index == currentChecked
+            val row = TextView(this).apply {
+                text = if (selected) "✓  $label" else "      $label"
+                textSize = 13f
+                setTextColor(if (selected) Color.WHITE else 0xFFDDDDDD.toInt())
+                setTypeface(typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
+                setPadding(dp(8), dp(7), dp(8), dp(7))
+                background = createSelectableRowBg(selected)
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    setMargins(0, dp(2), 0, dp(2))
+                }
+                setOnClickListener {
+                    dialog.dismiss()
+                    when (index) {
+                        0 -> showEmbeddedSubtitlePicker()
+                        1 -> pickSubtitleFileLauncher.launch(arrayOf("*/*"))
+                        2 -> showSubtitleUrlDialog()
+                        3 -> {
+                            subtitleDisabledByUser = true
+                            externalSubtitleUri = null
+                            player?.trackSelectionParameters = player?.trackSelectionParameters
+                                ?.buildUpon()
+                                ?.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                ?.build() ?: return@setOnClickListener
+                            currentChannel?.let { playChannel(it) }
+                            showGestureHud("Sub OFF")
+                        }
                     }
                 }
             }
-            .create()
+            root.addView(row)
+        }
+
+        dialog.setContentView(root)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setDimAmount(0.25f)
+            val baseW = binding.playerView.width.takeIf { it > 0 }
+                ?: resources.displayMetrics.widthPixels
+            val dialogW = minOf(dp(290), (baseW * 0.68f).toInt()).coerceAtLeast(dp(210))
+            setLayout(dialogW, WindowManager.LayoutParams.WRAP_CONTENT)
+        }
         dialog.show()
-        dialog.applyTranslucentDarkStyle()
     }
 
     private fun showEmbeddedSubtitlePicker() {
@@ -1221,47 +1280,189 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(getString(R.string.subtitle_button))
-            .setSingleChoiceItems(choices.map { it.first }.toTypedArray(), checkedIdx) { dlg, which ->
-                val target = choices[which].second
-                val builder = exoPlayer.trackSelectionParameters.buildUpon()
-                if (target == null) {
-                    subtitleDisabledByUser = true
-                    builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                } else {
-                    subtitleDisabledByUser = false
-                    builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                    val group = groups[target.first]
-                    builder.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, listOf(target.second)))
+        val dialog = Dialog(this)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_dialog_translucent)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), 0, dp(2), dp(6))
+        }
+        val title = TextView(this).apply {
+            text = getString(R.string.subtitle_button)
+            textSize = 14f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnClose = TextView(this).apply {
+            text = "✕"
+            textSize = 14f
+            setTextColor(0xFFCCCCCC.toInt())
+            setPadding(dp(8), dp(2), dp(2), dp(2))
+            isClickable = true
+            setOnClickListener { dialog.dismiss() }
+        }
+        titleRow.addView(title)
+        titleRow.addView(btnClose)
+        root.addView(titleRow)
+
+        val listContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        choices.forEachIndexed { index, (label, _) ->
+            val selected = index == checkedIdx
+            val row = TextView(this).apply {
+                text = if (selected) "✓  $label" else "      $label"
+                textSize = 13f
+                setTextColor(if (selected) Color.WHITE else 0xFFDDDDDD.toInt())
+                setTypeface(typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
+                setPadding(dp(8), dp(7), dp(8), dp(7))
+                background = createSelectableRowBg(selected)
+                isClickable = true
+                isFocusable = true
+                isSingleLine = true
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    setMargins(0, dp(2), 0, dp(2))
                 }
-                exoPlayer.trackSelectionParameters = builder.build()
-                dlg.dismiss()
+                setOnClickListener {
+                    val target = choices[index].second
+                    val builder = exoPlayer.trackSelectionParameters.buildUpon()
+                    if (target == null) {
+                        subtitleDisabledByUser = true
+                        builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    } else {
+                        subtitleDisabledByUser = false
+                        builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        val group = groups[target.first]
+                        builder.setOverrideForType(
+                            TrackSelectionOverride(group.mediaTrackGroup, listOf(target.second))
+                        )
+                    }
+                    exoPlayer.trackSelectionParameters = builder.build()
+                    dialog.dismiss()
+                }
             }
-            .create()
+            listContainer.addView(row)
+        }
+
+        val baseH = binding.playerView.height.takeIf { it > 0 }
+            ?: resources.displayMetrics.heightPixels
+        val listMaxH = minOf(dp(200), (baseH * 0.5f).toInt()).coerceAtLeast(dp(80))
+
+        val scroll = object : ScrollView(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val spec = MeasureSpec.makeMeasureSpec(listMaxH, MeasureSpec.AT_MOST)
+                super.onMeasure(widthMeasureSpec, spec)
+            }
+        }.apply {
+            isVerticalScrollBarEnabled = false
+            addView(listContainer)
+        }
+        root.addView(scroll)
+
+        dialog.setContentView(root)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setDimAmount(0.25f)
+            val baseW = binding.playerView.width.takeIf { it > 0 }
+                ?: resources.displayMetrics.widthPixels
+            val dialogW = minOf(dp(300), (baseW * 0.7f).toInt()).coerceAtLeast(dp(210))
+            setLayout(dialogW, WindowManager.LayoutParams.WRAP_CONTENT)
+        }
         dialog.show()
-        dialog.applyTranslucentDarkStyle()
     }
 
     private fun showSubtitleUrlDialog() {
+        val dialog = Dialog(this)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_dialog_translucent)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+
+        val title = TextView(this).apply {
+            text = "Subtitle URL"
+            textSize = 14f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(dp(4), 0, dp(4), dp(6))
+        }
+        root.addView(title)
+
         val input = EditText(this).apply {
             hint = "https://.../subtitle.srt"
+            setTextColor(Color.WHITE)
+            setHintTextColor(0xFF888888.toInt())
+            textSize = 13f
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            isSingleLine = true
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(6).toFloat()
+                setColor(0x33FFFFFF)
+                setStroke(dp(1), 0x55FFFFFF)
+            }
         }
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Subtitle URL")
-            .setView(input)
-            .setPositiveButton("OK") { _, _ ->
+        root.addView(input, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(8), 0, 0)
+        }
+        val btnCancel = TextView(this).apply {
+            text = "Cancel"
+            textSize = 13f
+            setTextColor(0xFFCCCCCC.toInt())
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            isClickable = true
+            setOnClickListener { dialog.dismiss() }
+        }
+        val btnOk = TextView(this).apply {
+            text = "OK"
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            isClickable = true
+            setOnClickListener {
                 val raw = input.text.toString().trim()
                 if (raw.startsWith("http://", true) || raw.startsWith("https://", true)) {
+                    dialog.dismiss()
                     applyExternalSubtitle(Uri.parse(raw))
                 } else {
-                    Toast.makeText(this, "Invalid URL", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity, "Invalid URL", Toast.LENGTH_SHORT).show()
                 }
             }
-            .setNegativeButton("Cancel", null)
-            .create()
+        }
+        btnRow.addView(btnCancel)
+        btnRow.addView(btnOk)
+        root.addView(btnRow)
+
+        dialog.setContentView(root)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setDimAmount(0.25f)
+            val baseW = binding.playerView.width.takeIf { it > 0 }
+                ?: resources.displayMetrics.widthPixels
+            val dialogW = minOf(dp(310), (baseW * 0.72f).toInt()).coerceAtLeast(dp(220))
+            setLayout(dialogW, WindowManager.LayoutParams.WRAP_CONTENT)
+        }
         dialog.show()
-        dialog.applyTranslucentDarkStyle()
     }
 
     private fun applyExternalSubtitle(uri: Uri) {
@@ -1340,6 +1541,7 @@ class MainActivity : AppCompatActivity() {
                     val isBuffering = playbackState == Player.STATE_BUFFERING
                     if (!isFastForwarding2x && !isScrubbingByLongPress) {
                         binding.loadingSpinner.visibility = if (isBuffering) View.VISIBLE else View.GONE
+                        setCenterControlsVisible(!isBuffering)
                     }
                 }
 
@@ -1430,6 +1632,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadM3uOrDirectStream(uri: Uri) {
         binding.loadingSpinner.visibility = View.VISIBLE
+        setCenterControlsVisible(false)
         thread {
             try {
                 val rawText = readTextFromUri(uri)
@@ -1461,6 +1664,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadM3uFromUri(uri: Uri) {
         binding.loadingSpinner.visibility = View.VISIBLE
+        setCenterControlsVisible(false)
         thread {
             try {
                 val rawText = readTextFromUri(uri)
@@ -1518,6 +1722,7 @@ class MainActivity : AppCompatActivity() {
         ensurePlayerInitialized()
         val exoPlayer = player ?: return
         binding.loadingSpinner.visibility = View.VISIBLE
+        setCenterControlsVisible(false)
 
         val httpFactory = DefaultHttpDataSource.Factory().apply {
             val nonUaHeaders = channel.headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
