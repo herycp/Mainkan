@@ -19,6 +19,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.EditText
 import android.widget.ImageButton
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -28,6 +29,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -61,6 +63,7 @@ class MainActivity : AppCompatActivity() {
     private var externalSubtitleMime: String = MimeTypes.APPLICATION_SUBRIP
     private var subtitleDisabledByUser = false
 
+    private var isScreenLocked = false
     private var isFullscreen = false
     private var isFastForwarding2x = false
     private var isScrubbingByLongPress = false
@@ -70,11 +73,15 @@ class MainActivity : AppCompatActivity() {
 
     private var resizeModeIndex = 0
     private var currentVideoAspectRatio: Float = 16f / 9f
+    private var currentVideoWidth: Int = 0
+    private var currentVideoHeight: Int = 0
+    private var currentProgramTitle: String? = null
+
     private val resizeModes = listOf(
         "Fit",
         "Zoom",
         "Fill",
-        "3:4",
+        "4:3",
         "16:9"
     )
 
@@ -149,7 +156,7 @@ class MainActivity : AppCompatActivity() {
         newConfig: Configuration
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        binding.playerView.useController = !isInPictureInPictureMode
+        binding.playerView.useController = !isInPictureInPictureMode && !isScreenLocked
         binding.tvGestureHud.visibility = View.GONE
         binding.loadingSpinner.visibility = View.GONE
     }
@@ -168,10 +175,60 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun updateHeaderLabels() {
+        val pv = binding.playerView
+        val tvChannelRes = pv.findViewById<TextView>(R.id.tvChannelResolution)
+        val tvMediaTitle = pv.findViewById<TextView>(R.id.tvMediaTitle)
+
+        val channelName = currentChannel?.title?.takeIf { it.isNotBlank() } ?: "Stream"
+        val resText = if (currentVideoWidth > 0 && currentVideoHeight > 0) {
+            " - ${currentVideoWidth}�${currentVideoHeight}"
+        } else {
+            ""
+        }
+        tvChannelRes?.text = "$channelName$resText"
+
+        val programName = currentProgramTitle?.takeIf { it.isNotBlank() }
+        if (!programName.isNullOrEmpty() && programName != channelName) {
+            tvMediaTitle?.text = programName
+            tvMediaTitle?.visibility = View.VISIBLE
+        } else {
+            tvMediaTitle?.text = channelName
+            tvMediaTitle?.visibility = View.VISIBLE
+        }
+    }
+
+    private fun updatePlayPauseIcon(isPlaying: Boolean) {
+        val btnPlayPause = binding.playerView.findViewById<ImageButton>(R.id.btnPlayPause)
+        btnPlayPause?.setImageResource(
+            if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+        )
+    }
+
+    private fun setScreenLock(locked: Boolean) {
+        isScreenLocked = locked
+        if (locked) {
+            resetLongPressState()
+            binding.playerView.hideController()
+            binding.playerView.useController = false
+            binding.btnUnlockScreen.visibility = View.VISIBLE
+            showGestureHud(getString(R.string.lock_button))
+        } else {
+            binding.btnUnlockScreen.visibility = View.GONE
+            binding.playerView.useController = true
+            binding.playerView.showController()
+            showGestureHud(getString(R.string.unlock_button))
+        }
+    }
+
     private fun setupControlButtons() {
         val pv = binding.playerView
 
-        pv.findViewById<ImageButton>(R.id.btnPlaylist)?.setOnClickListener {
+        pv.findViewById<ImageButton>(R.id.btnBack)?.setOnClickListener {
+            finish()
+        }
+
+        pv.findViewById<View>(R.id.actionPlaylist)?.setOnClickListener {
             showChannelPicker()
         }
 
@@ -180,16 +237,33 @@ class MainActivity : AppCompatActivity() {
             showGestureHud("<<< -5s")
         }
 
+        pv.findViewById<ImageButton>(R.id.btnPlayPause)?.setOnClickListener {
+            val exo = player ?: return@setOnClickListener
+            if (exo.isPlaying) {
+                exo.pause()
+            } else {
+                exo.play()
+            }
+        }
+
         pv.findViewById<ImageButton>(R.id.btnFwd5)?.setOnClickListener {
             player?.seekForward()
             showGestureHud("+5s >>>")
         }
 
-        pv.findViewById<ImageButton>(R.id.btnResizeMode)?.setOnClickListener {
+        pv.findViewById<View>(R.id.actionLock)?.setOnClickListener {
+            setScreenLock(true)
+        }
+
+        binding.btnUnlockScreen.setOnClickListener {
+            setScreenLock(false)
+        }
+
+        pv.findViewById<View>(R.id.actionResizeMode)?.setOnClickListener {
             showResizeModeDialog()
         }
 
-        pv.findViewById<ImageButton>(R.id.btnMediaTrack)?.setOnClickListener {
+        pv.findViewById<View>(R.id.actionMediaTrack)?.setOnClickListener {
             showMediaTrackDialog()
         }
 
@@ -197,12 +271,20 @@ class MainActivity : AppCompatActivity() {
             showSubtitleOptionsDialog()
         }
 
-        pv.findViewById<ImageButton>(R.id.btnFullscreen)?.setOnClickListener {
-            toggleFullscreen()
+        pv.findViewById<ImageButton>(R.id.btnFullscreen)?.apply {
+            setOnClickListener { toggleFullscreen() }
+            setOnLongClickListener {
+                showGestureHud(getString(R.string.fullscreen_hint))
+                true
+            }
         }
 
-        pv.findViewById<ImageButton>(R.id.btnPip)?.setOnClickListener {
-            enterPipMode()
+        pv.findViewById<ImageButton>(R.id.btnPip)?.apply {
+            setOnClickListener { enterPipMode() }
+            setOnLongClickListener {
+                showGestureHud(getString(R.string.pip_hint))
+                true
+            }
         }
     }
 
@@ -216,6 +298,7 @@ class MainActivity : AppCompatActivity() {
 
         val gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onLongPress(e: MotionEvent) {
+                if (isScreenLocked) return
                 val exoPlayer = player ?: return
                 isFastForwarding2x = true
                 isScrubbingByLongPress = false
@@ -225,12 +308,13 @@ class MainActivity : AppCompatActivity() {
 
                 exoPlayer.playbackParameters = PlaybackParameters(2.0f)
                 binding.playerView.hideController()
-                binding.tvGestureHud.text = "2x >>  |  Geser kiri/kanan"
+                binding.tvGestureHud.text = "2x >>  |  Swipe left/right"
                 binding.tvGestureHud.visibility = View.VISIBLE
                 hudHandler.removeCallbacks(hideHudRunnable)
             }
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
+                if (isScreenLocked) return true
                 val width = binding.playerView.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
                 if (e.x < width * 0.45f) {
                     player?.seekBack()
@@ -243,6 +327,11 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                if (isScreenLocked) {
+                    binding.btnUnlockScreen.visibility =
+                        if (binding.btnUnlockScreen.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                    return true
+                }
                 if (binding.playerView.isControllerFullyVisible) {
                     binding.playerView.hideController()
                 } else {
@@ -253,6 +342,11 @@ class MainActivity : AppCompatActivity() {
         })
 
         binding.playerView.setOnTouchListener { view, event ->
+            if (isScreenLocked) {
+                gestureDetector.onTouchEvent(event)
+                return@setOnTouchListener true
+            }
+
             gestureDetector.onTouchEvent(event)
 
             when (event.actionMasked) {
@@ -408,11 +502,9 @@ class MainActivity : AppCompatActivity() {
                 surface.scaleY = 1f
             }
 
-            "3:4", "16:9" -> {
-                // Mulai dari RESIZE_MODE_FIT agar ukuran dasar selalu pas di dalam layar,
-                // lalu sesuaikan rasio target dengan mengecilkan sumbu yang melebihi rasio (<= 1f)
+            "4:3", "16:9" -> {
                 binding.playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                val targetRatio = if (label == "3:4") 3f / 4f else 16f / 9f
+                val targetRatio = if (label == "4:3") 4f / 3f else 16f / 9f
                 val sourceRatio = currentVideoAspectRatio.takeIf { it > 0f } ?: (16f / 9f)
 
                 if (targetRatio < sourceRatio) {
@@ -439,7 +531,7 @@ class MainActivity : AppCompatActivity() {
                 val typeName = if (group.type == C.TRACK_TYPE_AUDIO) "Audio" else "Video"
                 for (tIdx in 0 until group.length) {
                     val fmt = group.getTrackFormat(tIdx)
-                    val res = if (fmt.width > 0 && fmt.height > 0) " ${fmt.width}x${fmt.height}" else ""
+                    val res = if (fmt.width > 0 && fmt.height > 0) " ${fmt.width}�${fmt.height}" else ""
                     val lang = fmt.language?.takeIf { it.isNotBlank() }?.let { " [$it]" } ?: ""
                     val labelName = fmt.label?.takeIf { it.isNotBlank() }?.let { " - $it" } ?: ""
                     val isSelected = group.isTrackSelected(tIdx)
@@ -452,15 +544,23 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (options.isEmpty()) {
-            Toast.makeText(this, "Tidak ada trek audio/video", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "No audio/video tracks available", Toast.LENGTH_SHORT).show()
             return
         }
 
         val dialog = AlertDialog.Builder(this)
-            .setTitle(getString(R.string.media_track_button))
+            .setTitle(getString(R.string.trek_button))
             .setSingleChoiceItems(options.map { it.first }.toTypedArray(), checkedIndex) { dlg, which ->
                 val (_, gIdx, tIdx) = options[which]
                 val group = groups[gIdx]
+                if (group.type == C.TRACK_TYPE_VIDEO) {
+                    val fmt = group.getTrackFormat(tIdx)
+                    if (fmt.width > 0 && fmt.height > 0) {
+                        currentVideoWidth = fmt.width
+                        currentVideoHeight = fmt.height
+                        updateHeaderLabels()
+                    }
+                }
                 val override = TrackSelectionOverride(group.mediaTrackGroup, listOf(tIdx))
                 exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                     .buildUpon()
@@ -476,10 +576,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun showSubtitleOptionsDialog() {
         val items = arrayOf(
-            "Trek Subtitle Video",
-            "File Lokal (.srt / .vtt)",
-            "Link Internet (.srt / .vtt)",
-            "Matikan Subtitle"
+            "Embedded Subtitles",
+            "Local File (.srt / .vtt)",
+            "Online URL (.srt / .vtt)",
+            "Turn Off Subtitles"
         )
         val currentChecked = when {
             subtitleDisabledByUser -> 3
@@ -516,7 +616,7 @@ class MainActivity : AppCompatActivity() {
         val exoPlayer = player ?: return
         val groups = exoPlayer.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
         val choices = mutableListOf<Pair<String, Pair<Int, Int>?>>()
-        choices.add("Nonaktifkan" to null)
+        choices.add("Off" to null)
         var checkedIdx = if (exoPlayer.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)) 0 else -1
 
         groups.forEachIndexed { gIdx, group ->
@@ -558,17 +658,17 @@ class MainActivity : AppCompatActivity() {
             hint = "https://.../subtitle.srt"
         }
         val dialog = AlertDialog.Builder(this)
-            .setTitle("URL Subtitle")
+            .setTitle("Subtitle URL")
             .setView(input)
             .setPositiveButton("OK") { _, _ ->
                 val raw = input.text.toString().trim()
                 if (raw.startsWith("http://", true) || raw.startsWith("https://", true)) {
                     applyExternalSubtitle(Uri.parse(raw))
                 } else {
-                    Toast.makeText(this, "URL tidak valid", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Invalid URL", Toast.LENGTH_SHORT).show()
                 }
             }
-            .setNegativeButton("Batal", null)
+            .setNegativeButton("Cancel", null)
             .create()
         dialog.show()
         dialog.applyTranslucentDarkStyle()
@@ -607,7 +707,7 @@ class MainActivity : AppCompatActivity() {
                 .build()
             enterPictureInPictureMode(params)
         } else {
-            Toast.makeText(this, "PiP butuh Android 8.0+", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "PiP requires Android 8.0+", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -619,6 +719,16 @@ class MainActivity : AppCompatActivity() {
                 .build()
 
             exoPlayer.addListener(object : Player.Listener {
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    updatePlayPauseIcon(isPlaying)
+                }
+
+                override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
+                    currentProgramTitle = mediaMetadata.title?.toString()
+                        ?: mediaMetadata.displayTitle?.toString()
+                    updateHeaderLabels()
+                }
+
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     binding.loadingSpinner.visibility =
                         if (playbackState == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
@@ -626,10 +736,13 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
                     if (videoSize.width > 0 && videoSize.height > 0) {
+                        currentVideoWidth = videoSize.width
+                        currentVideoHeight = videoSize.height
                         currentVideoAspectRatio =
                             (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio) / videoSize.height.toFloat()
+                        updateHeaderLabels()
                         val currentLabel = resizeModes.getOrNull(resizeModeIndex)
-                        if (currentLabel == "3:4" || currentLabel == "16:9") {
+                        if (currentLabel == "4:3" || currentLabel == "16:9") {
                             applyResizeMode(resizeModeIndex)
                         }
                     }
@@ -641,11 +754,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun updatePlaylistActionVisibility(size: Int) {
+        binding.playerView.findViewById<View>(R.id.actionPlaylist)?.visibility =
+            if (size > 1) View.VISIBLE else View.GONE
+    }
+
     private fun handleIncomingIntent(intent: Intent?) {
         val uri = extractUriFromIntent(intent)
         if (uri == null) {
             loadedChannels = listOf(defaultChannel)
-            binding.playerView.findViewById<ImageButton>(R.id.btnPlaylist)?.visibility = View.GONE
+            updatePlaylistActionVisibility(1)
             playChannel(defaultChannel)
             return
         }
@@ -659,7 +777,7 @@ class MainActivity : AppCompatActivity() {
         } else if (unwrappedStream != null) {
             val ch = M3uChannel(title = "Stream Intent", streamUrl = unwrappedStream)
             loadedChannels = listOf(ch)
-            binding.playerView.findViewById<ImageButton>(R.id.btnPlaylist)?.visibility = View.GONE
+            updatePlaylistActionVisibility(1)
             playChannel(ch)
         } else {
             loadM3uOrDirectStream(uri)
@@ -702,13 +820,12 @@ class MainActivity : AppCompatActivity() {
                     binding.loadingSpinner.visibility = View.GONE
                     if (channels.isNotEmpty()) {
                         loadedChannels = channels
-                        binding.playerView.findViewById<ImageButton>(R.id.btnPlaylist)?.visibility =
-                            if (channels.size > 1) View.VISIBLE else View.GONE
+                        updatePlaylistActionVisibility(channels.size)
                         playChannel(channels.first())
                     } else {
                         val direct = M3uChannel(title = "Stream", streamUrl = uri.toString())
                         loadedChannels = listOf(direct)
-                        binding.playerView.findViewById<ImageButton>(R.id.btnPlaylist)?.visibility = View.GONE
+                        updatePlaylistActionVisibility(1)
                         playChannel(direct)
                     }
                 }
@@ -717,7 +834,7 @@ class MainActivity : AppCompatActivity() {
                     binding.loadingSpinner.visibility = View.GONE
                     val direct = M3uChannel(title = "Stream", streamUrl = uri.toString())
                     loadedChannels = listOf(direct)
-                    binding.playerView.findViewById<ImageButton>(R.id.btnPlaylist)?.visibility = View.GONE
+                    updatePlaylistActionVisibility(1)
                     playChannel(direct)
                 }
             }
@@ -733,18 +850,17 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     binding.loadingSpinner.visibility = View.GONE
                     if (channels.isEmpty()) {
-                        Toast.makeText(this, "M3U kosong", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "M3U playlist is empty", Toast.LENGTH_SHORT).show()
                     } else {
                         loadedChannels = channels
-                        binding.playerView.findViewById<ImageButton>(R.id.btnPlaylist)?.visibility =
-                            if (channels.size > 1) View.VISIBLE else View.GONE
+                        updatePlaylistActionVisibility(channels.size)
                         playChannel(channels.first())
                     }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
                     binding.loadingSpinner.visibility = View.GONE
-                    Toast.makeText(this, "Gagal: ${e.message}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "Failed: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -755,7 +871,7 @@ class MainActivity : AppCompatActivity() {
             "content", "file" -> {
                 contentResolver.openInputStream(uri)?.use { input ->
                     BufferedReader(InputStreamReader(input)).readText()
-                } ?: error("Gagal baca file")
+                } ?: error("Failed to read file")
             }
 
             "http", "https" -> {
@@ -769,7 +885,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            else -> error("Scheme tidak didukung")
+            else -> error("Unsupported scheme")
         }
     }
 
@@ -794,6 +910,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun playChannel(channel: M3uChannel) {
         currentChannel = channel
+        currentProgramTitle = null
+        updateHeaderLabels()
         ensurePlayerInitialized()
         val exoPlayer = player ?: return
         binding.loadingSpinner.visibility = View.VISIBLE

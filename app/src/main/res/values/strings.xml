@@ -1,12 +1,20 @@
 <resources>
     <string name="app_name">DRM Streamer</string>
-    <string name="playlist_button">Playlist</string>
-    <string name="choose_channel">Pilih Channel</string>
+    <string name="back_button">Back</string>
+    <string name="playlist_button">Channels</string>
+    <string name="source_button">Source</string>
     <string name="pip_button">PiP</string>
-    <string name="fullscreen_button">Layar Penuh</string>
-    <string name="rew_5s">-5 dtk</string>
-    <string name="fwd_5s">+5 dtk</string>
-    <string name="resize_button">Ubah Ukuran</string>
-    <string name="media_track_button">Media / Trek</string>
-    <string name="subtitle_button">Subtitle</string>
+    <string name="pip_hint">Picture-in-Picture</string>
+    <string name="fullscreen_button">Fullscreen</string>
+    <string name="fullscreen_hint">Fullscreen</string>
+    <string name="rew_5s">Rewind 5 seconds</string>
+    <string name="fwd_5s">Forward 5 seconds</string>
+    <string name="play_pause_button">Play / Pause</string>
+    <string name="lock_button">Lock</string>
+    <string name="unlock_button">Unlock</string>
+    <string name="resize_button">Aspect Ratio</string>
+    <string name="media_track_button">Media Tracks</string>
+    <string name="trek_button">Tracks</string>
+    <string name="subtitle_button">Subtitles</string>
+    <string name="choose_channel">Select Source / Channel</string>
 </resources>
