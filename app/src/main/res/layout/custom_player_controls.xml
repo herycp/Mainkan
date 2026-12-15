@@ -4,9 +4,9 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#66000000">
+    android:background="#44000000">
 
-    <!-- Baris atas: Playlist & PiP & Fullscreen -->
+    <!-- Baris atas: ikon Playlist, PiP, Fullscreen -->
     <LinearLayout
         android:id="@+id/topBar"
         android:layout_width="0dp"
@@ -18,35 +18,41 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent">
 
-        <com.google.android.material.button.MaterialButton
+        <ImageButton
             android:id="@+id/btnPlaylist"
-            style="@style/Widget.Material3.Button.TonalButton"
-            android:layout_width="wrap_content"
-            android:layout_height="38dp"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
             android:layout_marginEnd="8dp"
-            android:text="@string/playlist_button"
-            android:textSize="12sp"
+            android:background="@drawable/bg_glass_button"
+            android:contentDescription="@string/playlist_button"
+            android:padding="8dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_playlist"
             android:visibility="gone" />
 
-        <com.google.android.material.button.MaterialButton
+        <ImageButton
             android:id="@+id/btnPip"
-            style="@style/Widget.Material3.Button.TonalButton"
-            android:layout_width="wrap_content"
-            android:layout_height="38dp"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
             android:layout_marginEnd="8dp"
-            android:text="@string/pip_button"
-            android:textSize="12sp" />
+            android:background="@drawable/bg_glass_button"
+            android:contentDescription="@string/pip_button"
+            android:padding="8dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_pip" />
 
-        <com.google.android.material.button.MaterialButton
+        <ImageButton
             android:id="@+id/btnFullscreen"
-            style="@style/Widget.Material3.Button.TonalButton"
-            android:layout_width="wrap_content"
-            android:layout_height="38dp"
-            android:text="@string/fullscreen_button"
-            android:textSize="12sp" />
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="@drawable/bg_glass_button"
+            android:contentDescription="@string/fullscreen_button"
+            android:padding="8dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_fullscreen" />
     </LinearLayout>
 
-    <!-- Tombol tengah: Mundur 5 detik & Maju 5 detik -->
+    <!-- Tombol tengah: ikon -5s & +5s -->
     <LinearLayout
         android:id="@+id/centerSeekBar"
         android:layout_width="wrap_content"
@@ -58,21 +64,27 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent">
 
-        <com.google.android.material.button.MaterialButton
+        <ImageButton
             android:id="@+id/btnRew5"
-            style="@style/Widget.Material3.Button.TonalButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="28dp"
-            android:text="@string/rew_5s" />
+            android:layout_width="52dp"
+            android:layout_height="52dp"
+            android:layout_marginEnd="44dp"
+            android:background="@drawable/bg_glass_button"
+            android:contentDescription="@string/rew_5s"
+            android:padding="11dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_replay_5" />
 
-        <com.google.android.material.button.MaterialButton
+        <ImageButton
             android:id="@+id/btnFwd5"
-            style="@style/Widget.Material3.Button.TonalButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="28dp"
-            android:text="@string/fwd_5s" />
+            android:layout_width="52dp"
+            android:layout_height="52dp"
+            android:layout_marginStart="44dp"
+            android:background="@drawable/bg_glass_button"
+            android:contentDescription="@string/fwd_5s"
+            android:padding="11dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_forward_5" />
     </LinearLayout>
 
     <!-- Progress bar & waktu -->
@@ -91,13 +103,13 @@
             android:id="@id/exo_position"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:textColor="#FFFFFF"
+            android:textColor="#EEFFFFFF"
             android:textSize="12sp" />
 
         <androidx.media3.ui.DefaultTimeBar
             android:id="@id/exo_progress"
             android:layout_width="0dp"
-            android:layout_height="26dp"
+            android:layout_height="24dp"
             android:layout_weight="1"
             android:layout_marginHorizontal="8dp" />
 
@@ -105,45 +117,55 @@
             android:id="@id/exo_duration"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:textColor="#FFFFFF"
+            android:textColor="#EEFFFFFF"
             android:textSize="12sp" />
     </LinearLayout>
 
-    <!-- Baris bawah: Ubah Ukuran, Trek (Media Select), Subtitle -->
+    <!-- Baris bawah: ikon Ubah Ukuran, Trek Audio/Video, Subtitle -->
     <LinearLayout
         android:id="@+id/bottomActions"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:gravity="center"
         android:orientation="horizontal"
-        android:padding="12dp"
+        android:paddingBottom="12dp"
+        android:paddingTop="4dp"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent">
 
-        <com.google.android.material.button.MaterialButton
+        <ImageButton
             android:id="@+id/btnResizeMode"
-            style="@style/Widget.Material3.Button.TextButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@string/resize_button"
-            android:textColor="#FFFFFF" />
+            android:layout_width="42dp"
+            android:layout_height="42dp"
+            android:layout_marginHorizontal="14dp"
+            android:background="@drawable/bg_glass_button"
+            android:contentDescription="@string/resize_button"
+            android:padding="9dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_aspect_ratio" />
 
-        <com.google.android.material.button.MaterialButton
+        <ImageButton
             android:id="@+id/btnMediaTrack"
-            style="@style/Widget.Material3.Button.TextButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@string/media_track_button"
-            android:textColor="#FFFFFF" />
+            android:layout_width="42dp"
+            android:layout_height="42dp"
+            android:layout_marginHorizontal="14dp"
+            android:background="@drawable/bg_glass_button"
+            android:contentDescription="@string/media_track_button"
+            android:padding="9dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_audiotrack" />
 
-        <com.google.android.material.button.MaterialButton
+        <ImageButton
             android:id="@+id/btnSubtitle"
-            style="@style/Widget.Material3.Button.TextButton"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@string/subtitle_button"
-            android:textColor="#FFFFFF" />
+            android:layout_width="42dp"
+            android:layout_height="42dp"
+            android:layout_marginHorizontal="14dp"
+            android:background="@drawable/bg_glass_button"
+            android:contentDescription="@string/subtitle_button"
+            android:padding="9dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_subtitles" />
     </LinearLayout>
 
 </androidx.constraintlayout.widget.ConstraintLayout>
