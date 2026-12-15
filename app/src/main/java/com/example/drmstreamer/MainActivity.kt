@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Rational
 import android.view.GestureDetector
 import android.view.MotionEvent
@@ -38,6 +39,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm
 import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
@@ -72,6 +74,7 @@ class MainActivity : AppCompatActivity() {
     private var scrubStartX = 0f
     private var scrubOriginPositionMs = 0L
     private var scrubTargetPositionMs = 0L
+    private var lastLiveSeekElapsedMs = 0L
 
     private var resizeModeIndex = 0
     private var currentVideoAspectRatio: Float = 16f / 9f
@@ -89,6 +92,11 @@ class MainActivity : AppCompatActivity() {
 
     private val hudHandler = Handler(Looper.getMainLooper())
     private val hideHudRunnable = Runnable { binding.tvGestureHud.visibility = View.GONE }
+    private val suppressControllerRunnable = Runnable {
+        if (isFastForwarding2x || isScrubbingByLongPress) {
+            binding.playerView.hideController()
+        }
+    }
 
     private val audioManager by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
 
@@ -115,6 +123,9 @@ class MainActivity : AppCompatActivity() {
         enableCutoutAndEdgeToEdge()
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+
+        binding.playerView.controllerShowTimeoutMs = 4000
+        binding.playerView.controllerHideOnTouch = false
 
         setupControlButtons()
         setupTouchGestures()
@@ -168,12 +179,27 @@ class MainActivity : AppCompatActivity() {
         window?.setDimAmount(0.25f)
     }
 
+    private fun suppressPlayerControllerDuringGesture() {
+        binding.playerView.controllerShowTimeoutMs = 0
+        binding.playerView.hideController()
+        hudHandler.removeCallbacks(suppressControllerRunnable)
+        hudHandler.post(suppressControllerRunnable)
+        hudHandler.postDelayed(suppressControllerRunnable, 60L)
+    }
+
+    private fun restorePlayerControllerTimeout() {
+        hudHandler.removeCallbacks(suppressControllerRunnable)
+        binding.playerView.controllerShowTimeoutMs = 4000
+    }
+
     private fun resetLongPressState() {
         if (isFastForwarding2x || isScrubbingByLongPress) {
             isFastForwarding2x = false
             isScrubbingByLongPress = false
+            lastLiveSeekElapsedMs = 0L
             player?.playbackParameters = PlaybackParameters(1.0f)
             binding.tvGestureHud.visibility = View.GONE
+            restorePlayerControllerTimeout()
         }
     }
 
@@ -202,13 +228,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun seekImmediatelyAndSync(targetMs: Long) {
+    private fun seekOnTheFly(targetMs: Long, showControllerAfter: Boolean) {
         val exo = player ?: return
         val duration = exo.duration.takeIf { it > 0L && it != C.TIME_UNSET }
         val clamped = if (duration != null) targetMs.coerceIn(0L, duration) else targetMs.coerceAtLeast(0L)
         exo.seekTo(clamped)
         syncTimeBarImmediate(clamped)
-        binding.playerView.showController()
+        if (showControllerAfter) {
+            restorePlayerControllerTimeout()
+            binding.playerView.showController()
+        } else {
+            suppressPlayerControllerDuringGesture()
+        }
     }
 
     private fun updateHeaderLabels() {
@@ -237,7 +268,7 @@ class MainActivity : AppCompatActivity() {
     private fun updatePlayPauseIcon(isPlaying: Boolean) {
         val btnPlayPause = binding.playerView.findViewById<ImageButton>(R.id.btnPlayPause)
         btnPlayPause?.setImageResource(
-            if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+            if (isPlaying) R.drawable.ic_pause_big else R.drawable.ic_play_big
         )
     }
 
@@ -252,6 +283,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             binding.btnUnlockScreen.visibility = View.GONE
             binding.playerView.useController = true
+            restorePlayerControllerTimeout()
             binding.playerView.showController()
             showGestureHud(getString(R.string.unlock_button))
         }
@@ -270,7 +302,7 @@ class MainActivity : AppCompatActivity() {
 
         pv.findViewById<ImageButton>(R.id.btnRew5)?.setOnClickListener {
             val cur = player?.currentPosition ?: 0L
-            seekImmediatelyAndSync(cur - 5000L)
+            seekOnTheFly(cur - 5000L, showControllerAfter = true)
             showGestureHud("<<< -5s")
         }
 
@@ -285,7 +317,7 @@ class MainActivity : AppCompatActivity() {
 
         pv.findViewById<ImageButton>(R.id.btnFwd5)?.setOnClickListener {
             val cur = player?.currentPosition ?: 0L
-            seekImmediatelyAndSync(cur + 5000L)
+            seekOnTheFly(cur + 5000L, showControllerAfter = true)
             showGestureHud("+5s >>>")
         }
 
@@ -340,26 +372,28 @@ class MainActivity : AppCompatActivity() {
                 val exoPlayer = player ?: return
                 isFastForwarding2x = true
                 isScrubbingByLongPress = false
+                lastLiveSeekElapsedMs = 0L
                 scrubStartX = e.x
                 scrubOriginPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                 scrubTargetPositionMs = scrubOriginPositionMs
 
                 exoPlayer.playbackParameters = PlaybackParameters(2.0f)
-                binding.playerView.hideController()
-                binding.tvGestureHud.text = "2x >>  |  Swipe left/right"
+                suppressPlayerControllerDuringGesture()
+                binding.tvGestureHud.text = "2x >>  |  Swipe left/right to seek"
                 binding.tvGestureHud.visibility = View.VISIBLE
                 hudHandler.removeCallbacks(hideHudRunnable)
             }
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 if (isScreenLocked) return true
+                suppressPlayerControllerDuringGesture()
                 val width = binding.playerView.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
                 val cur = player?.currentPosition ?: 0L
                 if (e.x < width * 0.45f) {
-                    seekImmediatelyAndSync(cur - 5000L)
+                    seekOnTheFly(cur - 5000L, showControllerAfter = false)
                     showGestureHud("<<< -5s")
                 } else if (e.x > width * 0.55f) {
-                    seekImmediatelyAndSync(cur + 5000L)
+                    seekOnTheFly(cur + 5000L, showControllerAfter = false)
                     showGestureHud("+5s >>>")
                 }
                 return true
@@ -371,6 +405,11 @@ class MainActivity : AppCompatActivity() {
                         if (binding.btnUnlockScreen.visibility == View.VISIBLE) View.GONE else View.VISIBLE
                     return true
                 }
+                if (isFastForwarding2x || isScrubbingByLongPress) {
+                    suppressPlayerControllerDuringGesture()
+                    return true
+                }
+                restorePlayerControllerTimeout()
                 if (binding.playerView.isControllerFullyVisible) {
                     binding.playerView.hideController()
                 } else {
@@ -403,18 +442,20 @@ class MainActivity : AppCompatActivity() {
 
                 MotionEvent.ACTION_MOVE -> {
                     if (isFastForwarding2x) {
+                        suppressPlayerControllerDuringGesture()
                         val dxFromLongPress = event.x - scrubStartX
                         val density = resources.displayMetrics.density.takeIf { it > 0f } ?: 2f
                         val dpMoved = dxFromLongPress / density
 
-                        if (!isScrubbingByLongPress && abs(dpMoved) >= 10f) {
+                        if (!isScrubbingByLongPress && abs(dpMoved) >= 8f) {
                             isScrubbingByLongPress = true
+                            lastLiveSeekElapsedMs = 0L
                             player?.playbackParameters = PlaybackParameters(1.0f)
                         }
 
                         if (isScrubbingByLongPress) {
                             val exoPlayer = player
-                            val deltaMs = (dpMoved * (1000f / 12f)).toLong()
+                            val deltaMs = (dpMoved * (1000f / 10f)).toLong()
                             val durationMs = exoPlayer?.duration?.takeIf { it > 0L && it != C.TIME_UNSET }
                             val rawTarget = scrubOriginPositionMs + deltaMs
                             val clampedTarget = if (durationMs != null) {
@@ -424,6 +465,13 @@ class MainActivity : AppCompatActivity() {
                             }
                             scrubTargetPositionMs = clampedTarget
                             syncTimeBarImmediate(clampedTarget)
+
+                            // Update screen on-the-fly saat jari bergerak tanpa memunculkan kontrol
+                            val nowElapsed = SystemClock.elapsedRealtime()
+                            if (nowElapsed - lastLiveSeekElapsedMs >= 160L) {
+                                lastLiveSeekElapsedMs = nowElapsed
+                                exoPlayer?.seekTo(clampedTarget)
+                            }
 
                             val diffSec = (clampedTarget - scrubOriginPositionMs) / 1000L
                             val sign = if (diffSec >= 0) "+" else ""
@@ -468,14 +516,18 @@ class MainActivity : AppCompatActivity() {
                         val targetMs = scrubTargetPositionMs
                         isFastForwarding2x = false
                         isScrubbingByLongPress = false
+                        lastLiveSeekElapsedMs = 0L
                         player?.playbackParameters = PlaybackParameters(1.0f)
 
                         if (shouldSeek) {
-                            seekImmediatelyAndSync(targetMs)
+                            player?.seekTo(targetMs)
+                            syncTimeBarImmediate(targetMs)
                             showGestureHud(formatTimeMs(targetMs))
                         } else {
                             binding.tvGestureHud.visibility = View.GONE
                         }
+                        suppressPlayerControllerDuringGesture()
+                        hudHandler.postDelayed({ restorePlayerControllerTimeout() }, 350L)
                         return@setOnTouchListener true
                     }
                     if (isVerticalSwipe) {
@@ -737,7 +789,7 @@ class MainActivity : AppCompatActivity() {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
             controller.show(WindowInsetsCompat.Type.systemBars())
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
     }
 
@@ -753,12 +805,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun buildBufferLoadControl(): DefaultLoadControl {
+        // Menyimpan buffer ke depan & ke belakang (~5 menit = 300_000 ms) agar seek dalam jangkauan buffer lebih cepat
         return DefaultLoadControl.Builder()
+            .setBackBuffer(300_000, true)
             .setBufferDurationsMs(
-                15_000,
-                50_000,
-                2_500,
-                5_000
+                30_000,   // minBufferMs
+                300_000,  // maxBufferMs (~5 menit ke depan)
+                1_200,    // bufferForPlaybackMs (mulai/lanjut cepat)
+                2_500     // bufferForPlaybackAfterRebufferMs
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -771,6 +825,8 @@ class MainActivity : AppCompatActivity() {
                 .setSeekBackIncrementMs(5000L)
                 .setSeekForwardIncrementMs(5000L)
                 .build()
+
+            exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
 
             exoPlayer.addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -785,9 +841,8 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     val isBuffering = playbackState == Player.STATE_BUFFERING
-                    binding.loadingSpinner.visibility = if (isBuffering) View.VISIBLE else View.GONE
-                    if (isBuffering) {
-                        showGestureHud("Buffering...")
+                    if (!isFastForwarding2x && !isScrubbingByLongPress) {
+                        binding.loadingSpinner.visibility = if (isBuffering) View.VISIBLE else View.GONE
                     }
                 }
 
