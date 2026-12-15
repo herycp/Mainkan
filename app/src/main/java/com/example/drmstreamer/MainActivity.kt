@@ -15,7 +15,6 @@ import android.util.Rational
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.Toast
@@ -31,6 +30,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.VideoSize
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
@@ -61,6 +61,7 @@ class MainActivity : AppCompatActivity() {
 
     private var isFullscreen = false
     private var resizeModeIndex = 0
+    private var currentVideoAspectRatio: Float = 16f / 9f
     private val resizeModes = listOf(
         "Fit",
         "Zoom",
@@ -129,6 +130,12 @@ class MainActivity : AppCompatActivity() {
         binding.playerView.useController = !isInPictureInPictureMode
         binding.tvGestureHud.visibility = View.GONE
         binding.loadingSpinner.visibility = View.GONE
+    }
+
+    private fun AlertDialog.applyTranslucentDarkStyle() {
+        window?.setBackgroundDrawableResource(android.R.color.transparent)
+        window?.decorView?.alpha = 0.92f
+        window?.setDimAmount(0.28f)
     }
 
     private fun setupControlButtons() {
@@ -262,66 +269,81 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showResizeModeDialog() {
-        AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(this)
             .setTitle(getString(R.string.resize_button))
-            .setSingleChoiceItems(resizeModes.toTypedArray(), resizeModeIndex) { dialog, which ->
+            .setSingleChoiceItems(resizeModes.toTypedArray(), resizeModeIndex) { dlg, which ->
                 resizeModeIndex = which
                 applyResizeMode(which)
-                dialog.dismiss()
+                dlg.dismiss()
             }
-            .show()
+            .create()
+        dialog.show()
+        dialog.applyTranslucentDarkStyle()
     }
 
     private fun applyResizeMode(index: Int) {
         val label = resizeModes[index]
-        val parentW = binding.rootContainer.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
-        val parentH = binding.rootContainer.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        val surface = binding.playerView.videoSurfaceView ?: return
+        val viewW = binding.playerView.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val viewH = binding.playerView.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
 
-        val params = binding.playerView.layoutParams as ConstraintLayout.LayoutParams
+        val lp = binding.playerView.layoutParams as ConstraintLayout.LayoutParams
+        if (lp.width != 0 || lp.height != 0) {
+            lp.width = 0
+            lp.height = 0
+            binding.playerView.layoutParams = lp
+        }
 
         when (label) {
             "Fit" -> {
                 binding.playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                params.width = ViewGroup.LayoutParams.MATCH_PARENT
-                params.height = ViewGroup.LayoutParams.MATCH_PARENT
+                surface.scaleX = 1f
+                surface.scaleY = 1f
             }
+
             "Zoom" -> {
                 binding.playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                params.width = ViewGroup.LayoutParams.MATCH_PARENT
-                params.height = ViewGroup.LayoutParams.MATCH_PARENT
+                surface.scaleX = 1f
+                surface.scaleY = 1f
             }
+
             "Fill" -> {
                 binding.playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FILL
-                params.width = ViewGroup.LayoutParams.MATCH_PARENT
-                params.height = ViewGroup.LayoutParams.MATCH_PARENT
+                surface.scaleX = 1f
+                surface.scaleY = 1f
             }
-            "3:4" -> {
+
+            "3:4", "16:9" -> {
                 binding.playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                val targetRatio = 3f / 4f
-                val maxRatio = parentW.toFloat() / parentH.toFloat()
-                if (maxRatio > targetRatio) {
-                    params.height = parentH
-                    params.width = (parentH * targetRatio).toInt()
+                val targetRatio = if (label == "3:4") 3f / 4f else 16f / 9f
+                val sourceRatio = currentVideoAspectRatio.takeIf { it > 0f } ?: (16f / 9f)
+                val containerRatio = viewW.toFloat() / viewH.toFloat()
+
+                val baseW: Float
+                val baseH: Float
+                if (containerRatio > sourceRatio) {
+                    baseH = viewH.toFloat()
+                    baseW = baseH * sourceRatio
                 } else {
-                    params.width = parentW
-                    params.height = (parentW / targetRatio).toInt()
+                    baseW = viewW.toFloat()
+                    baseH = baseW / sourceRatio
                 }
-            }
-            "16:9" -> {
-                binding.playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                val targetRatio = 16f / 9f
-                val maxRatio = parentW.toFloat() / parentH.toFloat()
-                if (maxRatio > targetRatio) {
-                    params.height = parentH
-                    params.width = (parentH * targetRatio).toInt()
+
+                val targetW: Float
+                val targetH: Float
+                if (containerRatio > targetRatio) {
+                    targetH = viewH.toFloat()
+                    targetW = targetH * targetRatio
                 } else {
-                    params.width = parentW
-                    params.height = (parentW / targetRatio).toInt()
+                    targetW = viewW.toFloat()
+                    targetH = targetW / targetRatio
                 }
+
+                surface.scaleX = (targetW / baseW).coerceIn(0.25f, 3.0f)
+                surface.scaleY = (targetH / baseH).coerceIn(0.25f, 3.0f)
             }
         }
 
-        binding.playerView.layoutParams = params
         showGestureHud(label)
     }
 
@@ -353,9 +375,9 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(this)
             .setTitle(getString(R.string.media_track_button))
-            .setSingleChoiceItems(options.map { it.first }.toTypedArray(), checkedIndex) { dialog, which ->
+            .setSingleChoiceItems(options.map { it.first }.toTypedArray(), checkedIndex) { dlg, which ->
                 val (_, gIdx, tIdx) = options[which]
                 val group = groups[gIdx]
                 val override = TrackSelectionOverride(group.mediaTrackGroup, listOf(tIdx))
@@ -364,9 +386,11 @@ class MainActivity : AppCompatActivity() {
                     .setOverrideForType(override)
                     .build()
                 showGestureHud(options[which].first)
-                dialog.dismiss()
+                dlg.dismiss()
             }
-            .show()
+            .create()
+        dialog.show()
+        dialog.applyTranslucentDarkStyle()
     }
 
     private fun showSubtitleOptionsDialog() {
@@ -382,10 +406,10 @@ class MainActivity : AppCompatActivity() {
             else -> 0
         }
 
-        AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(this)
             .setTitle(getString(R.string.subtitle_button))
-            .setSingleChoiceItems(items, currentChecked) { dialog, which ->
-                dialog.dismiss()
+            .setSingleChoiceItems(items, currentChecked) { dlg, which ->
+                dlg.dismiss()
                 when (which) {
                     0 -> showEmbeddedSubtitlePicker()
                     1 -> pickSubtitleFileLauncher.launch(arrayOf("*/*"))
@@ -402,7 +426,9 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-            .show()
+            .create()
+        dialog.show()
+        dialog.applyTranslucentDarkStyle()
     }
 
     private fun showEmbeddedSubtitlePicker() {
@@ -424,9 +450,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(this)
             .setTitle(getString(R.string.subtitle_button))
-            .setSingleChoiceItems(choices.map { it.first }.toTypedArray(), checkedIdx) { dialog, which ->
+            .setSingleChoiceItems(choices.map { it.first }.toTypedArray(), checkedIdx) { dlg, which ->
                 val target = choices[which].second
                 val builder = exoPlayer.trackSelectionParameters.buildUpon()
                 if (target == null) {
@@ -439,16 +465,18 @@ class MainActivity : AppCompatActivity() {
                     builder.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, listOf(target.second)))
                 }
                 exoPlayer.trackSelectionParameters = builder.build()
-                dialog.dismiss()
+                dlg.dismiss()
             }
-            .show()
+            .create()
+        dialog.show()
+        dialog.applyTranslucentDarkStyle()
     }
 
     private fun showSubtitleUrlDialog() {
         val input = EditText(this).apply {
             hint = "https://.../subtitle.srt"
         }
-        AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(this)
             .setTitle("URL Subtitle")
             .setView(input)
             .setPositiveButton("OK") { _, _ ->
@@ -460,7 +488,9 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton("Batal", null)
-            .show()
+            .create()
+        dialog.show()
+        dialog.applyTranslucentDarkStyle()
     }
 
     private fun applyExternalSubtitle(uri: Uri) {
@@ -511,6 +541,17 @@ class MainActivity : AppCompatActivity() {
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     binding.loadingSpinner.visibility =
                         if (playbackState == Player.STATE_BUFFERING) View.VISIBLE else View.GONE
+                }
+
+                override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    if (videoSize.width > 0 && videoSize.height > 0) {
+                        currentVideoAspectRatio =
+                            (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio) / videoSize.height.toFloat()
+                        val currentLabel = resizeModes.getOrNull(resizeModeIndex)
+                        if (currentLabel == "3:4" || currentLabel == "16:9") {
+                            applyResizeMode(resizeModeIndex)
+                        }
+                    }
                 }
             })
 
@@ -659,13 +700,15 @@ class MainActivity : AppCompatActivity() {
         }.toTypedArray()
         val currentIdx = loadedChannels.indexOf(currentChannel).coerceAtLeast(0)
 
-        AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(this)
             .setTitle(getString(R.string.choose_channel))
-            .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
+            .setSingleChoiceItems(labels, currentIdx) { dlg, which ->
                 playChannel(loadedChannels[which])
-                dialog.dismiss()
+                dlg.dismiss()
             }
-            .show()
+            .create()
+        dialog.show()
+        dialog.applyTranslucentDarkStyle()
     }
 
     private fun playChannel(channel: M3uChannel) {

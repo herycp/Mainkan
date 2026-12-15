@@ -5,7 +5,7 @@
     android:id="@+id/rootContainer"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#E609090B">
+    android:background="#000000">
 
     <androidx.media3.ui.PlayerView
         android:id="@+id/playerView"
@@ -18,12 +18,11 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent" />
 
-    <!-- Lingkaran loading saat buffering / memuat M3U -->
     <ProgressBar
         android:id="@+id/loadingSpinner"
         style="?android:attr/progressBarStyleLarge"
-        android:layout_width="52dp"
-        android:layout_height="52dp"
+        android:layout_width="50dp"
+        android:layout_height="50dp"
         android:indeterminate="true"
         android:indeterminateTint="#FFFFFF"
         android:visibility="gone"
@@ -32,15 +31,14 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent" />
 
-    <!-- Indikator HUD semi-transparan untuk gesture & mode -->
     <TextView
         android:id="@+id/tvGestureHud"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:background="@drawable/bg_glass_pill"
-        android:paddingHorizontal="18dp"
-        android:paddingVertical="10dp"
-        android:textColor="#F5FFFFFF"
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="8dp"
+        android:textColor="#FFFFFF"
         android:textSize="14sp"
         android:textStyle="bold"
         android:visibility="gone"

@@ -1,11 +1,11 @@
 <resources>
     <style name="Theme.DrmStreamer" parent="Theme.Material3.Dark.NoActionBar">
-        <item name="android:windowBackground">#CC09090B</item>
-        <item name="materialAlertDialogTheme">@style/ThemeOverlay.DrmStreamer.TranslucentDialog</item>
+        <item name="android:windowBackground">#000000</item>
+        <item name="alertDialogTheme">@style/ThemeOverlay.DrmStreamer.TranslucentDialog</item>
     </style>
 
     <style name="ThemeOverlay.DrmStreamer.TranslucentDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
-        <item name="colorSurface">#CC16181D</item>
-        <item name="colorOnSurface">#F2FFFFFF</item>
+        <item name="colorSurface">#99181A1F</item>
+        <item name="colorOnSurface">#F5FFFFFF</item>
     </style>
 </resources>
