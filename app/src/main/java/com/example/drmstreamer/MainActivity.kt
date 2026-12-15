@@ -79,7 +79,7 @@ class MainActivity : AppCompatActivity() {
     private var isFastForwarding2x = false
     private var isScrubbingByLongPress = false
     private var isVerticalSwiping = false
-    private var pendingLongPressEvent: MotionEvent? = null
+    private var pendingLongPressX = 0f
     private var scrubStartX = 0f
     private var scrubOriginPositionMs = 0L
     private var scrubTargetPositionMs = 0L
@@ -105,19 +105,19 @@ class MainActivity : AppCompatActivity() {
     private val autoHideControllerRunnable = Runnable { setCustomControllerVisible(false) }
 
     private val activateLongPress2xRunnable = Runnable {
-        if (isScreenLocked || isVerticalSwiping || isFastForwarding2x) return@Runnable
+        if (isScreenLocked || isVerticalSwiping) return@Runnable
         val exoPlayer = player ?: return@Runnable
-        val ev = pendingLongPressEvent ?: return@Runnable
 
         isFastForwarding2x = true
         isScrubbingByLongPress = false
         lastLiveSeekMs = 0L
         lastLiveSeekElapsedMs = 0L
-        scrubStartX = ev.x
+        scrubStartX = pendingLongPressX
         scrubOriginPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
         scrubTargetPositionMs = scrubOriginPositionMs
 
         setCustomControllerVisible(false)
+        exoPlayer.setScrubbingModeEnabled(false)
         exoPlayer.playbackParameters = PlaybackParameters(2.0f)
         binding.tvGestureHud.text = "2x >>  |  Geser kiri/kanan untuk seek"
         binding.tvGestureHud.visibility = View.VISIBLE
@@ -165,8 +165,23 @@ class MainActivity : AppCompatActivity() {
 
     private fun cancelPendingLongPress() {
         hudHandler.removeCallbacks(activateLongPress2xRunnable)
-        pendingLongPressEvent?.recycle()
-        pendingLongPressEvent = null
+    }
+
+    private fun forceResetTouchModes(hideHud: Boolean) {
+        cancelPendingLongPress()
+        val exo = player
+        if (exo != null) {
+            exo.setScrubbingModeEnabled(false)
+            exo.playbackParameters = PlaybackParameters(1.0f)
+        }
+        isFastForwarding2x = false
+        isScrubbingByLongPress = false
+        isVerticalSwiping = false
+        lastLiveSeekMs = 0L
+        lastLiveSeekElapsedMs = 0L
+        if (hideHud) {
+            binding.tvGestureHud.visibility = View.GONE
+        }
     }
 
     private fun findCustomControllerRoot(): View? {
@@ -271,8 +286,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
-        cancelPendingLongPress()
-        resetLongPressState()
+        forceResetTouchModes(hideHud = true)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || !isInPictureInPictureMode) {
             releasePlayer()
         }
@@ -291,27 +305,6 @@ class MainActivity : AppCompatActivity() {
     private fun AlertDialog.applyTranslucentDarkStyle() {
         window?.setBackgroundDrawableResource(R.drawable.bg_dialog_translucent)
         window?.setDimAmount(0.25f)
-    }
-
-    private fun finishScrubbingAndRestorePlayer() {
-        val exo = player
-        if (exo != null) {
-            exo.setScrubbingModeEnabled(false)
-            exo.playbackParameters = PlaybackParameters(1.0f)
-        }
-        isFastForwarding2x = false
-        isScrubbingByLongPress = false
-        lastLiveSeekMs = 0L
-        lastLiveSeekElapsedMs = 0L
-        binding.tvGestureHud.visibility = View.GONE
-        setCustomControllerVisible(false)
-    }
-
-    private fun resetLongPressState() {
-        cancelPendingLongPress()
-        if (isFastForwarding2x || isScrubbingByLongPress) {
-            finishScrubbingAndRestorePlayer()
-        }
     }
 
     private fun syncTimeBarImmediate(positionMs: Long) {
@@ -380,7 +373,7 @@ class MainActivity : AppCompatActivity() {
     private fun setScreenLock(locked: Boolean) {
         isScreenLocked = locked
         if (locked) {
-            resetLongPressState()
+            forceResetTouchModes(hideHud = false)
             setCustomControllerVisible(false)
             binding.btnUnlockScreen.visibility = View.VISIBLE
             showGestureHud(getString(R.string.lock_button))
@@ -476,12 +469,8 @@ class MainActivity : AppCompatActivity() {
         var initialBrightness = 0.5f
 
         val gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onLongPress(e: MotionEvent) {
-                // Ditangani oleh activateLongPress2xRunnable agar tidak salah terpicu saat sentuh
-            }
-
             override fun onDoubleTap(e: MotionEvent): Boolean {
-                cancelPendingLongPress()
+                forceResetTouchModes(hideHud = false)
                 if (isScreenLocked) return true
                 setCustomControllerVisible(false)
                 val width = binding.playerView.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
@@ -520,7 +509,7 @@ class MainActivity : AppCompatActivity() {
 
         binding.playerView.setOnTouchListener { view, event ->
             if (isScreenLocked) {
-                cancelPendingLongPress()
+                forceResetTouchModes(hideHud = false)
                 gestureDetector.onTouchEvent(event)
                 return@setOnTouchListener true
             }
@@ -529,19 +518,18 @@ class MainActivity : AppCompatActivity() {
 
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    cancelPendingLongPress()
+                    // Selalu bersihkan sisa mode 2x/scrub sebelum memulai sentuhan baru
+                    forceResetTouchModes(hideHud = false)
                     gestureStartX = event.x
                     gestureStartY = event.y
-                    isVerticalSwiping = false
-                    isScrubbingByLongPress = false
+                    pendingLongPressX = event.x
                     val w = view.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
                     swipeSideRight = event.x >= w * 0.5f
                     initialVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
                     val curBright = window.attributes.screenBrightness
                     initialBrightness = if (curBright < 0f) 0.5f else curBright
 
-                    pendingLongPressEvent = MotionEvent.obtain(event)
-                    hudHandler.postDelayed(activateLongPress2xRunnable, 450L)
+                    hudHandler.postDelayed(activateLongPress2xRunnable, 550L)
                 }
 
                 MotionEvent.ACTION_MOVE -> {
@@ -628,17 +616,20 @@ class MainActivity : AppCompatActivity() {
                     if (isFastForwarding2x) {
                         val shouldSeek = isScrubbingByLongPress
                         val targetMs = scrubTargetPositionMs
-                        finishScrubbingAndRestorePlayer()
+                        forceResetTouchModes(hideHud = false)
+                        setCustomControllerVisible(false)
 
                         if (shouldSeek) {
                             player?.seekTo(targetMs)
                             syncTimeBarImmediate(targetMs)
                             showGestureHud(formatTimeMs(targetMs))
+                        } else {
+                            binding.tvGestureHud.visibility = View.GONE
                         }
                         return@setOnTouchListener true
                     }
                     if (isVerticalSwiping) {
-                        isVerticalSwiping = false
+                        forceResetTouchModes(hideHud = false)
                         setCustomControllerVisible(false)
                         return@setOnTouchListener true
                     }
