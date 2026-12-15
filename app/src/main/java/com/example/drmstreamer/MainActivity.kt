@@ -26,6 +26,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -76,6 +77,7 @@ class MainActivity : AppCompatActivity() {
     private var externalSubtitleMime: String = MimeTypes.APPLICATION_SUBRIP
     private var subtitleDisabledByUser = false
 
+    private var isPlaylistDrawerOpen = false
     private var isScreenLocked = false
     private var isFullscreen = false
     private var isFastForwarding2x = false
@@ -137,6 +139,13 @@ class MainActivity : AppCompatActivity() {
         binding.playerView.controllerShowTimeoutMs = 4000
         binding.playerView.controllerHideOnTouch = false
 
+        binding.btnDrawerHandle.setOnClickListener {
+            openPlaylistDrawer()
+        }
+        binding.btnDrawerClose.setOnClickListener {
+            closePlaylistDrawer()
+        }
+
         setupControlButtons()
         setupTouchGestures()
         handleIncomingIntent(intent)
@@ -174,11 +183,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (isPlaylistDrawerOpen) {
+            closePlaylistDrawer()
+        } else {
+            super.onBackPressed()
+        }
+    }
+
     override fun onPictureInPictureModeChanged(
         isInPictureInPictureMode: Boolean,
         newConfig: Configuration
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (isInPictureInPictureMode) {
+            closePlaylistDrawer()
+        }
         binding.playerView.useController = !isInPictureInPictureMode && !isScreenLocked
         binding.tvGestureHud.visibility = View.GONE
         binding.loadingSpinner.visibility = View.GONE
@@ -209,6 +230,173 @@ class MainActivity : AppCompatActivity() {
         return StateListDrawable().apply {
             addState(intArrayOf(android.R.attr.state_pressed), pressed)
             addState(intArrayOf(), normal)
+        }
+    }
+
+    private fun createDrawerItemBg(selected: Boolean): StateListDrawable {
+        val pressed = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(8).toFloat()
+            setColor(0x33FFFFFF)
+        }
+        val normal = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(8).toFloat()
+            if (selected) {
+                setColor(0x28FFFFFF)
+                setStroke(dp(1), 0x55FFFFFF)
+            } else {
+                setColor(Color.TRANSPARENT)
+            }
+        }
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), pressed)
+            addState(intArrayOf(), normal)
+        }
+    }
+
+    // ============================================================
+    // Right-Side Playlist Drawer (Gambar 2 & 3)
+    // ============================================================
+    private fun openPlaylistDrawer() {
+        if (loadedChannels.size <= 1) return
+        isPlaylistDrawerOpen = true
+        rebuildPlaylistDrawerItems()
+        binding.playlistDrawer.visibility = View.VISIBLE
+        binding.btnDrawerHandle.visibility = View.GONE
+        binding.playerView.hideController()
+    }
+
+    private fun closePlaylistDrawer() {
+        isPlaylistDrawerOpen = false
+        binding.playlistDrawer.visibility = View.GONE
+        binding.btnDrawerHandle.visibility =
+            if (loadedChannels.size > 1 && !isScreenLocked) View.VISIBLE else View.GONE
+    }
+
+    private fun togglePlaylistDrawer() {
+        if (isPlaylistDrawerOpen) closePlaylistDrawer() else openPlaylistDrawer()
+    }
+
+    private fun rebuildPlaylistDrawerItems() {
+        val container = binding.drawerListContainer
+        container.removeAllViews()
+        binding.tvDrawerCount.text = "${loadedChannels.size} ch"
+
+        val currentIdx = loadedChannels.indexOf(currentChannel)
+
+        loadedChannels.forEachIndexed { index, ch ->
+            val isSelected = index == currentIdx
+            val itemRoot = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                background = createDrawerItemBg(isSelected)
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    setMargins(dp(8), dp(4), dp(8), dp(4))
+                }
+                setOnClickListener {
+                    if (ch == currentChannel && player != null) {
+                        val p = player
+                        if (p != null && !p.isPlaying && p.playbackState == Player.STATE_READY) {
+                            p.play()
+                        }
+                    } else {
+                        playChannel(ch)
+                    }
+                    rebuildPlaylistDrawerItems()
+                }
+            }
+
+            // Top row: thumbnail 16:9 + title/meta
+            val topRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.TOP
+            }
+
+            val thumb = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(88), dp(50)).apply {
+                    marginEnd = dp(10)
+                }
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(4).toFloat()
+                    setColor(if (isSelected) 0xFF2A3B4C.toInt() else 0xFF242424.toInt())
+                    setStroke(dp(1), if (isSelected) 0xFF66B2FF.toInt() else 0xFF3A3A3A.toInt())
+                }
+            }
+            val playIcon = TextView(this).apply {
+                text = "▶"
+                textSize = 16f
+                setTextColor(if (isSelected) Color.WHITE else 0xFFCCCCCC.toInt())
+                gravity = Gravity.CENTER
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            }
+            val idxBadge = TextView(this).apply {
+                text = "${index + 1}"
+                textSize = 10f
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                setBackgroundColor(0xAA000000.toInt())
+                setPadding(dp(5), dp(1), dp(5), dp(1))
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP or Gravity.START
+                )
+            }
+            thumb.addView(playIcon)
+            thumb.addView(idxBadge)
+
+            val textCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val tvTitle = TextView(this).apply {
+                text = ch.title
+                textSize = 13f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(if (isSelected) Color.WHITE else 0xFFF0F0F0.toInt())
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val groupStr = ch.groupTitle?.takeIf { it.isNotBlank() } ?: "Channel"
+            val drmTag = ch.drmScheme?.takeIf { it.isNotBlank() }?.uppercase()?.let { " • $it" } ?: ""
+            val hostStr = runCatching { Uri.parse(ch.streamUrl).host }.getOrNull() ?: "Stream"
+            val tvMeta = TextView(this).apply {
+                text = if (isSelected) "Sedang diputar • $groupStr$drmTag" else "$groupStr$drmTag • 24m"
+                textSize = 11f
+                setTextColor(if (isSelected) 0xFF8AB4F8.toInt() else 0xFF999999.toInt())
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(3), 0, 0)
+            }
+            textCol.addView(tvTitle)
+            textCol.addView(tvMeta)
+
+            topRow.addView(thumb)
+            topRow.addView(textCol)
+            itemRoot.addView(topRow)
+
+            // Description / stream info di bawah seperti gambar 3
+            val tvDesc = TextView(this).apply {
+                text = "$hostStr\n${ch.streamUrl}"
+                textSize = 11f
+                setTextColor(0xFF888888.toInt())
+                maxLines = 3
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(6), 0, 0)
+            }
+            itemRoot.addView(tvDesc)
+
+            container.addView(itemRoot)
         }
     }
 
@@ -320,16 +508,21 @@ class MainActivity : AppCompatActivity() {
     private fun setScreenLock(locked: Boolean) {
         isScreenLocked = locked
         if (locked) {
+            closePlaylistDrawer()
             resetLongPressState()
             binding.playerView.hideController()
             binding.playerView.useController = false
             binding.btnUnlockScreen.visibility = View.VISIBLE
+            binding.btnDrawerHandle.visibility = View.GONE
             showGestureHud(getString(R.string.lock_button))
         } else {
             binding.btnUnlockScreen.visibility = View.GONE
             binding.playerView.useController = true
             restorePlayerControllerTimeout()
             binding.playerView.showController()
+            if (loadedChannels.size > 1) {
+                binding.btnDrawerHandle.visibility = View.VISIBLE
+            }
             showGestureHud(getString(R.string.unlock_button))
         }
     }
@@ -338,7 +531,7 @@ class MainActivity : AppCompatActivity() {
         val pv = binding.playerView
 
         pv.findViewById<ImageButton>(R.id.btnBack)?.setOnClickListener {
-            finish()
+            if (isPlaylistDrawerOpen) closePlaylistDrawer() else finish()
         }
 
         pv.findViewById<View>(R.id.actionPlaylist)?.setOnClickListener {
@@ -1098,6 +1291,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun enterPipMode() {
+        closePlaylistDrawer()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val params = PictureInPictureParams.Builder()
                 .setAspectRatio(Rational(16, 9))
@@ -1170,8 +1364,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updatePlaylistActionVisibility(size: Int) {
+        val hasPlaylist = size > 1
         binding.playerView.findViewById<View>(R.id.actionPlaylist)?.visibility =
-            if (size > 1) View.VISIBLE else View.GONE
+            if (hasPlaylist) View.VISIBLE else View.GONE
+
+        if (!hasPlaylist) {
+            closePlaylistDrawer()
+            binding.btnDrawerHandle.visibility = View.GONE
+        } else {
+            binding.btnDrawerHandle.visibility =
+                if (!isPlaylistDrawerOpen && !isScreenLocked) View.VISIBLE else View.GONE
+        }
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
@@ -1305,22 +1508,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showChannelPicker() {
-        if (loadedChannels.isEmpty()) return
-        val labels = loadedChannels.mapIndexed { index, ch ->
-            val groupPrefix = ch.groupTitle?.let { "[$it] " } ?: ""
-            "${index + 1}. $groupPrefix${ch.title}"
-        }.toTypedArray()
-        val currentIdx = loadedChannels.indexOf(currentChannel).coerceAtLeast(0)
-
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(getString(R.string.choose_channel))
-            .setSingleChoiceItems(labels, currentIdx) { dlg, which ->
-                playChannel(loadedChannels[which])
-                dlg.dismiss()
-            }
-            .create()
-        dialog.show()
-        dialog.applyTranslucentDarkStyle()
+        togglePlaylistDrawer()
     }
 
     private fun playChannel(channel: M3uChannel) {
