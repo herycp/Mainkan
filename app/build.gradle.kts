@@ -1,6 +1,5 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
 
 android {
@@ -9,7 +8,6 @@ android {
 
     defaultConfig {
         applicationId = "com.example.drmstreamer"
-        // minSdk 21 (Android 5.0) untuk jangkauan terluas; ubah ke 23 jika ingin standar Media3/DRM modern
         minSdk = 21
         targetSdk = 36
         versionCode = 1
