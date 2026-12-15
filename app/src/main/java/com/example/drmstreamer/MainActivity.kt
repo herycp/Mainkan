@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Rational
 import android.view.GestureDetector
 import android.view.MotionEvent
@@ -72,6 +73,7 @@ class MainActivity : AppCompatActivity() {
     private var scrubStartX = 0f
     private var scrubOriginPositionMs = 0L
     private var scrubTargetPositionMs = 0L
+    private var lastLiveSeekElapsedMs = 0L
 
     private var resizeModeIndex = 0
     private var currentVideoAspectRatio: Float = 16f / 9f
@@ -172,6 +174,7 @@ class MainActivity : AppCompatActivity() {
         if (isFastForwarding2x || isScrubbingByLongPress) {
             isFastForwarding2x = false
             isScrubbingByLongPress = false
+            lastLiveSeekElapsedMs = 0L
             player?.playbackParameters = PlaybackParameters(1.0f)
             binding.tvGestureHud.visibility = View.GONE
         }
@@ -237,7 +240,7 @@ class MainActivity : AppCompatActivity() {
     private fun updatePlayPauseIcon(isPlaying: Boolean) {
         val btnPlayPause = binding.playerView.findViewById<ImageButton>(R.id.btnPlayPause)
         btnPlayPause?.setImageResource(
-            if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+            if (isPlaying) R.drawable.ic_pause_big else R.drawable.ic_play_big
         )
     }
 
@@ -340,13 +343,14 @@ class MainActivity : AppCompatActivity() {
                 val exoPlayer = player ?: return
                 isFastForwarding2x = true
                 isScrubbingByLongPress = false
+                lastLiveSeekElapsedMs = 0L
                 scrubStartX = e.x
                 scrubOriginPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                 scrubTargetPositionMs = scrubOriginPositionMs
 
                 exoPlayer.playbackParameters = PlaybackParameters(2.0f)
                 binding.playerView.hideController()
-                binding.tvGestureHud.text = "2x >>  |  Swipe left/right"
+                binding.tvGestureHud.text = "2x >>  |  Swipe left/right to seek"
                 binding.tvGestureHud.visibility = View.VISIBLE
                 hudHandler.removeCallbacks(hideHudRunnable)
             }
@@ -409,6 +413,7 @@ class MainActivity : AppCompatActivity() {
 
                         if (!isScrubbingByLongPress && abs(dpMoved) >= 10f) {
                             isScrubbingByLongPress = true
+                            lastLiveSeekElapsedMs = 0L
                             player?.playbackParameters = PlaybackParameters(1.0f)
                         }
 
@@ -424,6 +429,13 @@ class MainActivity : AppCompatActivity() {
                             }
                             scrubTargetPositionMs = clampedTarget
                             syncTimeBarImmediate(clampedTarget)
+
+                            // Seek video langsung saat jari menggeser (throttled 120ms agar mulus)
+                            val nowElapsed = SystemClock.elapsedRealtime()
+                            if (nowElapsed - lastLiveSeekElapsedMs >= 120L) {
+                                lastLiveSeekElapsedMs = nowElapsed
+                                exoPlayer?.seekTo(clampedTarget)
+                            }
 
                             val diffSec = (clampedTarget - scrubOriginPositionMs) / 1000L
                             val sign = if (diffSec >= 0) "+" else ""
@@ -468,6 +480,7 @@ class MainActivity : AppCompatActivity() {
                         val targetMs = scrubTargetPositionMs
                         isFastForwarding2x = false
                         isScrubbingByLongPress = false
+                        lastLiveSeekElapsedMs = 0L
                         player?.playbackParameters = PlaybackParameters(1.0f)
 
                         if (shouldSeek) {

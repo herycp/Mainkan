@@ -89,7 +89,7 @@
             android:src="@drawable/ic_fullscreen" />
     </LinearLayout>
 
-    <!-- Center controls: -5s, Play/Pause, +5s (larger size) -->
+    <!-- Center controls: large -5s, Play/Pause, +5s -->
     <LinearLayout
         android:id="@+id/centerSeekBar"
         android:layout_width="wrap_content"
@@ -103,33 +103,33 @@
 
         <ImageButton
             android:id="@+id/btnRew5"
-            android:layout_width="88dp"
-            android:layout_height="88dp"
+            android:layout_width="124dp"
+            android:layout_height="124dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/rew_5s"
-            android:padding="10dp"
-            android:scaleType="centerInside"
+            android:padding="6dp"
+            android:scaleType="fitCenter"
             android:src="@drawable/ic_replay_5" />
 
         <ImageButton
             android:id="@+id/btnPlayPause"
-            android:layout_width="96dp"
-            android:layout_height="96dp"
-            android:layout_marginHorizontal="52dp"
+            android:layout_width="136dp"
+            android:layout_height="136dp"
+            android:layout_marginHorizontal="56dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/play_pause_button"
-            android:padding="10dp"
-            android:scaleType="centerInside"
-            android:src="@android:drawable/ic_media_pause" />
+            android:padding="8dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_pause_big" />
 
         <ImageButton
             android:id="@+id/btnFwd5"
-            android:layout_width="88dp"
-            android:layout_height="88dp"
+            android:layout_width="124dp"
+            android:layout_height="124dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/fwd_5s"
-            android:padding="10dp"
-            android:scaleType="centerInside"
+            android:padding="6dp"
+            android:scaleType="fitCenter"
             android:src="@drawable/ic_forward_5" />
     </LinearLayout>
 
@@ -299,7 +299,7 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- Subtitles (restored & active) -->
+        <!-- Subtitles -->
         <LinearLayout
             android:id="@+id/actionSubtitle"
             android:layout_width="wrap_content"
