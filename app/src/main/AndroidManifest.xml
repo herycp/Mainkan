@@ -13,14 +13,15 @@
             android:name=".MainActivity"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
             android:exported="true"
-            android:launchMode="singleTask">
+            android:launchMode="singleTask"
+            android:supportsPictureInPicture="true">
 
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- Intent buka file M3U / M3U8 lokal berdasarkan MIME type -->
+            <!-- Intent file M3U / M3U8 / teks / stream via content & file -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -33,25 +34,26 @@
                 <data android:mimeType="application/x-mpegurl" />
                 <data android:mimeType="application/vnd.apple.mpegurl" />
                 <data android:mimeType="text/plain" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="video/*" />
             </intent-filter>
 
-            <!-- Fallback file M3U / M3U8 dengan MIME type */* dan ekstensi -->
+            <!-- Intent link HTTP / HTTPS dengan berbagai MIME type (termasuk video/* seperti di Gambar 1) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
 
-                <data android:scheme="content" />
-                <data android:scheme="file" />
-                <data android:mimeType="*/*" />
-                <data android:host="*" />
-                <data android:pathPattern=".*\\.m3u" />
-                <data android:pathPattern=".*\\.M3U" />
-                <data android:pathPattern=".*\\.m3u8" />
-                <data android:pathPattern=".*\\.M3U8" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:mimeType="video/*" />
+                <data android:mimeType="audio/x-mpegurl" />
+                <data android:mimeType="application/x-mpegurl" />
+                <data android:mimeType="application/vnd.apple.mpegurl" />
+                <data android:mimeType="application/octet-stream" />
             </intent-filter>
 
-            <!-- Intent buka link file M3U / M3U8 via HTTP / HTTPS -->
+            <!-- Intent link HTTP / HTTPS tanpa MIME type eksplisit (misalnya klik link langsung) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -60,13 +62,8 @@
                 <data android:scheme="http" />
                 <data android:scheme="https" />
                 <data android:host="*" />
-                <data android:pathPattern=".*\\.m3u" />
-                <data android:pathPattern=".*\\.M3U" />
-                <data android:pathPattern=".*\\.m3u8" />
-                <data android:pathPattern=".*\\.M3U8" />
             </intent-filter>
         </activity>
 
     </application>
-
-                  </manifest>
+</manifest>

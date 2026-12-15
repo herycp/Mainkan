@@ -2,4 +2,11 @@
     <string name="app_name">DRM Streamer</string>
     <string name="playlist_button">Playlist</string>
     <string name="choose_channel">Pilih Channel</string>
+    <string name="pip_button">PiP</string>
+    <string name="fullscreen_button">Layar Penuh</string>
+    <string name="rew_5s">-5 dtk</string>
+    <string name="fwd_5s">+5 dtk</string>
+    <string name="resize_button">Ubah Ukuran</string>
+    <string name="media_track_button">Media / Trek</string>
+    <string name="subtitle_button">Subtitle</string>
 </resources>

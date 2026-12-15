@@ -1,27 +1,51 @@
 package com.example.drmstreamer
 
+import android.app.PictureInPictureParams
+import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Rational
+import android.view.GestureDetector
+import android.view.MotionEvent
 import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.EditText
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm
 import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.SingleSampleMediaSource
+import androidx.media3.ui.AspectRatioFrameLayout
 import com.example.drmstreamer.databinding.ActivityMainBinding
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.concurrent.thread
+import kotlin.math.abs
 
 class MainActivity : AppCompatActivity() {
 
@@ -30,6 +54,34 @@ class MainActivity : AppCompatActivity() {
 
     private var loadedChannels: List<M3uChannel> = emptyList()
     private var currentChannel: M3uChannel? = null
+    private var externalSubtitleUri: Uri? = null
+    private var externalSubtitleMime: String = MimeTypes.APPLICATION_SUBRIP
+
+    private var isFullscreen = false
+    private var resizeModeIndex = 0
+    private val resizeModes = listOf(
+        Pair("Fit", AspectRatioFrameLayout.RESIZE_MODE_FIT),
+        Pair("Zoom", AspectRatioFrameLayout.RESIZE_MODE_ZOOM),
+        Pair("Fill", AspectRatioFrameLayout.RESIZE_MODE_FILL),
+        Pair("3:4", AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH),
+        Pair("16:9 (Widescreen)", AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH)
+    )
+
+    private val hudHandler = Handler(Looper.getMainLooper())
+    private val hideHudRunnable = Runnable { binding.tvGestureHud.visibility = View.GONE }
+
+    private val audioManager by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+
+    private val pickSubtitleFileLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                try {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: Exception) {
+                }
+                applyExternalSubtitle(uri)
+            }
+        }
 
     private val defaultChannel = M3uChannel(
         title = "Default Widevine Test",
@@ -43,10 +95,8 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        binding.btnPlaylist.setOnClickListener {
-            showChannelPicker()
-        }
-
+        setupControlButtons()
+        setupTouchGestures()
         handleIncomingIntent(intent)
     }
 
@@ -64,12 +114,340 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
-        releasePlayer()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || !isInPictureInPictureMode) {
+            releasePlayer()
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        binding.playerView.useController = !isInPictureInPictureMode
+        binding.tvGestureHud.visibility = View.GONE
+    }
+
+    private fun setupControlButtons() {
+        val controllerView = binding.playerView
+
+        controllerView.findViewById<Button>(R.id.btnPlaylist)?.setOnClickListener {
+            showChannelPicker()
+        }
+
+        controllerView.findViewById<Button>(R.id.btnRew5)?.setOnClickListener {
+            player?.seekBack()
+            showGestureHud("<< -5 dtk")
+        }
+
+        controllerView.findViewById<Button>(R.id.btnFwd5)?.setOnClickListener {
+            player?.seekForward()
+            showGestureHud("+5 dtk >>")
+        }
+
+        controllerView.findViewById<Button>(R.id.btnResizeMode)?.setOnClickListener {
+            showResizeModeDialog()
+        }
+
+        controllerView.findViewById<Button>(R.id.btnMediaTrack)?.setOnClickListener {
+            showMediaTrackDialog()
+        }
+
+        controllerView.findViewById<Button>(R.id.btnSubtitle)?.setOnClickListener {
+            showSubtitleOptionsDialog()
+        }
+
+        controllerView.findViewById<Button>(R.id.btnFullscreen)?.setOnClickListener {
+            toggleFullscreen()
+        }
+
+        controllerView.findViewById<Button>(R.id.btnPip)?.setOnClickListener {
+            enterPipMode()
+        }
+    }
+
+    private fun setupTouchGestures() {
+        var gestureStartX = 0f
+        var gestureStartY = 0f
+        var isVerticalSwipe = false
+        var swipeSideRight = false
+        var initialVolume = 0
+        var initialBrightness = 0.5f
+
+        val doubleTapDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                val width = binding.playerView.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+                if (e.x < width * 0.45f) {
+                    player?.seekBack()
+                    showGestureHud("<< -5 dtk")
+                } else if (e.x > width * 0.55f) {
+                    player?.seekForward()
+                    showGestureHud("+5 dtk >>")
+                }
+                return true
+            }
+
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                if (binding.playerView.isControllerFullyVisible) {
+                    binding.playerView.hideController()
+                } else {
+                    binding.playerView.showController()
+                }
+                return true
+            }
+        })
+
+        binding.playerView.setOnTouchListener { view, event ->
+            doubleTapDetector.onTouchEvent(event)
+
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    gestureStartX = event.x
+                    gestureStartY = event.y
+                    isVerticalSwipe = false
+                    val w = view.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+                    swipeSideRight = event.x >= w * 0.5f
+                    initialVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                    val curBright = window.attributes.screenBrightness
+                    initialBrightness = if (curBright < 0f) 0.5f else curBright
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = abs(event.x - gestureStartX)
+                    val dy = gestureStartY - event.y
+                    if (!isVerticalSwipe && abs(dy) > 32f && abs(dy) > dx * 1.4f) {
+                        isVerticalSwipe = true
+                        binding.playerView.hideController()
+                    }
+
+                    if (isVerticalSwipe) {
+                        val h = view.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+                        val deltaRatio = (dy / (h * 0.65f)).coerceIn(-1f, 1f)
+                        if (swipeSideRight) {
+                            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                            val targetVol = (initialVolume + (deltaRatio * maxVol).toInt()).coerceIn(0, maxVol)
+                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                            val pct = if (maxVol > 0) (targetVol * 100) / maxVol else 0
+                            showGestureHud("Volume: $pct%")
+                        } else {
+                            val targetBright = (initialBrightness + deltaRatio).coerceIn(0.05f, 1.0f)
+                            val attrs = window.attributes
+                            attrs.screenBrightness = targetBright
+                            window.attributes = attrs
+                            showGestureHud("Kecerahan: ${(targetBright * 100).toInt()}%")
+                        }
+                        return@setOnTouchListener true
+                    }
+                }
+
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (isVerticalSwipe) {
+                        isVerticalSwipe = false
+                        return@setOnTouchListener true
+                    }
+                }
+            }
+            false
+        }
+    }
+
+    private fun showGestureHud(text: String) {
+        binding.tvGestureHud.text = text
+        binding.tvGestureHud.visibility = View.VISIBLE
+        hudHandler.removeCallbacks(hideHudRunnable)
+        hudHandler.postDelayed(hideHudRunnable, 900L)
+    }
+
+    private fun showResizeModeDialog() {
+        val labels = resizeModes.map { it.first }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Ubah Ukuran Video")
+            .setSingleChoiceItems(labels, resizeModeIndex) { dialog, which ->
+                resizeModeIndex = which
+                applyResizeMode(which)
+                dialog.dismiss()
+            }
+            .show()
+    }
+
+    private fun applyResizeMode(index: Int) {
+        val (label, mode) = resizeModes[index]
+        binding.playerView.resizeMode = mode
+        when (label) {
+            "3:4" -> {
+                binding.aspectFrame.setAspectRatio(3f / 4f)
+            }
+            "16:9 (Widescreen)" -> {
+                binding.aspectFrame.setAspectRatio(16f / 9f)
+            }
+            else -> {
+                binding.aspectFrame.setAspectRatio(0f)
+            }
+        }
+        showGestureHud("Ukuran: $label")
+    }
+
+    private fun showMediaTrackDialog() {
+        val exoPlayer = player ?: return
+        val groups = exoPlayer.currentTracks.groups
+        val options = mutableListOf<Triple<String, Int, Int>>() // label, groupIndex, trackIndex
+
+        groups.forEachIndexed { gIdx, group ->
+            if (group.type == C.TRACK_TYPE_AUDIO || group.type == C.TRACK_TYPE_VIDEO) {
+                val typeName = if (group.type == C.TRACK_TYPE_AUDIO) "Audio" else "Video"
+                for (tIdx in 0 until group.length) {
+                    val fmt = group.getTrackFormat(tIdx)
+                    val res = if (fmt.width > 0 && fmt.height > 0) " ${fmt.width}x${fmt.height}" else ""
+                    val lang = fmt.language?.takeIf { it.isNotBlank() }?.let { " [$it]" } ?: ""
+                    val labelName = fmt.label?.takeIf { it.isNotBlank() }?.let { " - $it" } ?: ""
+                    val activeMark = if (group.isTrackSelected(tIdx)) " (Aktif)" else ""
+                    options.add(Triple("$typeName ${tIdx + 1}$res$lang$labelName$activeMark", gIdx, tIdx))
+                }
+            }
+        }
+
+        if (options.isEmpty()) {
+            Toast.makeText(this, "Tidak ada trek audio/video tambahan", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Pilih Trek Audio / Video")
+            .setItems(options.map { it.first }.toTypedArray()) { _, which ->
+                val (_, gIdx, tIdx) = options[which]
+                val group = groups[gIdx]
+                val override = TrackSelectionOverride(group.mediaTrackGroup, listOf(tIdx))
+                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .setOverrideForType(override)
+                    .build()
+                showGestureHud(options[which].first.removeSuffix(" (Aktif)"))
+            }
+            .show()
+    }
+
+    private fun showSubtitleOptionsDialog() {
+        val items = arrayOf(
+            "Subtitle dari Video / Stream",
+            "Pilih File Subtitle (.srt / .vtt)",
+            "Masukkan Link Subtitle (URL)",
+            "Matikan Subtitle"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Pengaturan Subtitle")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> showEmbeddedSubtitlePicker()
+                    1 -> pickSubtitleFileLauncher.launch(arrayOf("*/*"))
+                    2 -> showSubtitleUrlDialog()
+                    3 -> {
+                        externalSubtitleUri = null
+                        player?.trackSelectionParameters = player?.trackSelectionParameters
+                            ?.buildUpon()
+                            ?.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                            ?.build() ?: return@setItems
+                        currentChannel?.let { playChannel(it) }
+                        showGestureHud("Subtitle Mati")
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun showEmbeddedSubtitlePicker() {
+        val exoPlayer = player ?: return
+        val groups = exoPlayer.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+        val choices = mutableListOf<Pair<String, Pair<Int, Int>?>>()
+        choices.add("Nonaktifkan Subtitle" to null)
+
+        groups.forEachIndexed { gIdx, group ->
+            for (tIdx in 0 until group.length) {
+                val fmt = group.getTrackFormat(tIdx)
+                val lang = fmt.language ?: "und"
+                val name = fmt.label ?: "Track ${tIdx + 1}"
+                val mark = if (group.isTrackSelected(tIdx)) " (Aktif)" else ""
+                choices.add("$name [$lang]$mark" to (gIdx to tIdx))
+            }
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Subtitle Bawaan")
+            .setItems(choices.map { it.first }.toTypedArray()) { _, which ->
+                val target = choices[which].second
+                val builder = exoPlayer.trackSelectionParameters.buildUpon()
+                if (target == null) {
+                    builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                } else {
+                    builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    val group = groups[target.first]
+                    builder.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, listOf(target.second)))
+                }
+                exoPlayer.trackSelectionParameters = builder.build()
+            }
+            .show()
+    }
+
+    private fun showSubtitleUrlDialog() {
+        val input = EditText(this).apply {
+            hint = "https://contoh.com/subtitle.srt atau .vtt"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Link Subtitle Internet")
+            .setView(input)
+            .setPositiveButton("Muat") { _, _ ->
+                val raw = input.text.toString().trim()
+                if (raw.startsWith("http://", true) || raw.startsWith("https://", true)) {
+                    applyExternalSubtitle(Uri.parse(raw))
+                } else {
+                    Toast.makeText(this, "URL subtitle tidak valid", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun applyExternalSubtitle(uri: Uri) {
+        val uriStr = uri.toString().lowercase()
+        externalSubtitleMime = if (uriStr.contains(".vtt")) {
+            MimeTypes.TEXT_VTT
+        } else {
+            MimeTypes.APPLICATION_SUBRIP
+        }
+        externalSubtitleUri = uri
+        currentChannel?.let { playChannel(it) }
+        showGestureHud("Subtitle Dimuat")
+    }
+
+    private fun toggleFullscreen() {
+        isFullscreen = !isFullscreen
+        val controller = WindowCompat.getInsetsController(window, binding.root)
+        if (isFullscreen) {
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    private fun enterPipMode() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(16, 9))
+                .build()
+            enterPictureInPictureMode(params)
+        } else {
+            Toast.makeText(this, "PiP memerlukan Android 8.0+", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun ensurePlayerInitialized() {
         if (player == null) {
-            val exoPlayer = ExoPlayer.Builder(this).build()
+            val exoPlayer = ExoPlayer.Builder(this)
+                .setSeekBackIncrementMs(5000L)
+                .setSeekForwardIncrementMs(5000L)
+                .build()
             binding.playerView.player = exoPlayer
             player = exoPlayer
         }
@@ -79,12 +457,38 @@ class MainActivity : AppCompatActivity() {
         val uri = extractUriFromIntent(intent)
         if (uri == null) {
             loadedChannels = listOf(defaultChannel)
-            binding.btnPlaylist.visibility = View.GONE
+            binding.playerView.findViewById<Button>(R.id.btnPlaylist)?.visibility = View.GONE
             playChannel(defaultChannel)
             return
         }
 
-        loadM3uFromUri(uri)
+        // Jika link punya parameter ?stream=... (seperti di Gambar 1), ekstrak stream aslinya bila berupa stream langsung
+        val unwrappedStream = extractStreamParamIfPresent(uri)
+        val uriStr = uri.toString().lowercase()
+        val isPlaylist = uriStr.contains(".m3u") || uriStr.contains("playlist")
+
+        if (isPlaylist) {
+            loadM3uFromUri(uri)
+        } else if (unwrappedStream != null) {
+            val ch = M3uChannel(title = "Stream Intent", streamUrl = unwrappedStream)
+            loadedChannels = listOf(ch)
+            binding.playerView.findViewById<Button>(R.id.btnPlaylist)?.visibility = View.GONE
+            playChannel(ch)
+        } else {
+            // Coba baca sebagai M3U dulu; jika tidak ada tag M3U, putar langsung sebagai stream
+            loadM3uOrDirectStream(uri)
+        }
+    }
+
+    private fun extractStreamParamIfPresent(uri: Uri): String? {
+        val streamVal = uri.getQueryParameter("stream")?.trim()
+        if (!streamVal.isNullOrEmpty() &&
+            (streamVal.startsWith("http://", true) || streamVal.startsWith("https://", true)) &&
+            !streamVal.contains(".m3u", true)
+        ) {
+            return streamVal
+        }
+        return null
     }
 
     private fun extractUriFromIntent(intent: Intent?): Uri? {
@@ -102,37 +506,47 @@ class MainActivity : AppCompatActivity() {
         return null
     }
 
+    private fun loadM3uOrDirectStream(uri: Uri) {
+        thread {
+            try {
+                val rawText = readTextFromUri(uri)
+                val channels = M3uParser.parse(rawText)
+                runOnUiThread {
+                    if (channels.isNotEmpty()) {
+                        loadedChannels = channels
+                        binding.playerView.findViewById<Button>(R.id.btnPlaylist)?.visibility =
+                            if (channels.size > 1) View.VISIBLE else View.GONE
+                        playChannel(channels.first())
+                    } else {
+                        val direct = M3uChannel(title = "Stream", streamUrl = uri.toString())
+                        loadedChannels = listOf(direct)
+                        binding.playerView.findViewById<Button>(R.id.btnPlaylist)?.visibility = View.GONE
+                        playChannel(direct)
+                    }
+                }
+            } catch (_: Exception) {
+                runOnUiThread {
+                    val direct = M3uChannel(title = "Stream", streamUrl = uri.toString())
+                    loadedChannels = listOf(direct)
+                    binding.playerView.findViewById<Button>(R.id.btnPlaylist)?.visibility = View.GONE
+                    playChannel(direct)
+                }
+            }
+        }
+    }
+
     private fun loadM3uFromUri(uri: Uri) {
         thread {
             try {
-                val rawText = when (uri.scheme?.lowercase()) {
-                    "content", "file" -> {
-                        contentResolver.openInputStream(uri)?.use { input ->
-                            BufferedReader(InputStreamReader(input)).readText()
-                        } ?: error("Tidak bisa membaca file M3U")
-                    }
-
-                    "http", "https" -> {
-                        val conn = (URL(uri.toString()).openConnection() as HttpURLConnection).apply {
-                            connectTimeout = 15000
-                            readTimeout = 15000
-                            setRequestProperty("User-Agent", "Mozilla/5.0")
-                        }
-                        conn.inputStream.use { input ->
-                            BufferedReader(InputStreamReader(input)).readText()
-                        }
-                    }
-
-                    else -> error("Scheme tidak didukung: ${uri.scheme}")
-                }
-
+                val rawText = readTextFromUri(uri)
                 val channels = M3uParser.parse(rawText)
                 runOnUiThread {
                     if (channels.isEmpty()) {
                         Toast.makeText(this, "Playlist M3U kosong atau tidak valid", Toast.LENGTH_SHORT).show()
                     } else {
                         loadedChannels = channels
-                        binding.btnPlaylist.visibility = if (channels.size > 1) View.VISIBLE else View.GONE
+                        binding.playerView.findViewById<Button>(R.id.btnPlaylist)?.visibility =
+                            if (channels.size > 1) View.VISIBLE else View.GONE
                         Toast.makeText(this, "Memuat ${channels.size} channel M3U", Toast.LENGTH_SHORT).show()
                         playChannel(channels.first())
                     }
@@ -142,6 +556,29 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, "Gagal memuat M3U: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
+        }
+    }
+
+    private fun readTextFromUri(uri: Uri): String {
+        return when (uri.scheme?.lowercase()) {
+            "content", "file" -> {
+                contentResolver.openInputStream(uri)?.use { input ->
+                    BufferedReader(InputStreamReader(input)).readText()
+                } ?: error("Tidak bisa membaca file M3U")
+            }
+
+            "http", "https" -> {
+                val conn = (URL(uri.toString()).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15000
+                    readTimeout = 15000
+                    setRequestProperty("User-Agent", "Mozilla/5.0")
+                }
+                conn.inputStream.use { input ->
+                    BufferedReader(InputStreamReader(input)).readText()
+                }
+            }
+
+            else -> error("Scheme tidak didukung: ${uri.scheme}")
         }
     }
 
@@ -232,8 +669,18 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val mediaSource = mediaSourceFactory.createMediaSource(mediaItemBuilder.build())
-        exoPlayer.setMediaSource(mediaSource)
+        val baseSource = mediaSourceFactory.createMediaSource(mediaItemBuilder.build())
+        val finalSource = externalSubtitleUri?.let { subUri ->
+            val subConfig = MediaItem.SubtitleConfiguration.Builder(subUri)
+                .setMimeType(externalSubtitleMime)
+                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                .build()
+            val subSource = SingleSampleMediaSource.Factory(httpFactory)
+                .createMediaSource(subConfig, C.TIME_UNSET)
+            MergingMediaSource(baseSource, subSource)
+        } ?: baseSource
+
+        exoPlayer.setMediaSource(finalSource)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
     }
