@@ -25,6 +25,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import android.text.InputType
 import android.text.TextUtils
 import android.util.Log
@@ -38,6 +39,7 @@ import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -123,6 +125,7 @@ class MainActivity : AppCompatActivity() {
         private const val SUBTITLE_OFFSET_STEP_MS = 100L
         private const val SUBTITLE_SEEKBAR_MAX = 600         // -30s..+30s step 100ms
         private const val SUBTITLE_SEEKBAR_CENTER = 300
+        private const val DEFAULT_GROUP_NAME = "Umum"
     }
 
     private lateinit var binding: ActivityMainBinding
@@ -134,11 +137,19 @@ class MainActivity : AppCompatActivity() {
     private var subtitleDisabledByUser = false
     private var lastKnownPlaybackPositionMs: Long = 0L
 
-    // Cache & loader logo channel untuk playlist drawer
+    // Metadata & Grouping M3U state
     @Volatile
     private var channelLogoByUrl: Map<String, String> = emptyMap()
     @Volatile
     private var channelLogoByIndex: Map<Int, String> = emptyMap()
+    @Volatile
+    private var channelGroupByUrl: Map<String, String> = emptyMap()
+    @Volatile
+    private var channelGroupByIndex: Map<Int, String> = emptyMap()
+
+    private var selectedPlaylistGroup: String? = null // null = Semua Grup
+    private val collapsedPlaylistGroups = mutableSetOf<String>()
+
     private val logoExecutor = Executors.newFixedThreadPool(4)
     private val inFlightLogoUrls = ConcurrentHashMap.newKeySet<String>()
     private val logoBitmapCache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
@@ -670,36 +681,123 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun createGroupChipBg(selected: Boolean): StateListDrawable {
+        val pressed = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(16).toFloat()
+            setColor(0x448AB4F8)
+        }
+        val normal = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(16).toFloat()
+            if (selected) {
+                setColor(0x3B8AB4F8)
+                setStroke(dp(1), 0xFF8AB4F8.toInt())
+            } else {
+                setColor(0x1CFFFFFF)
+                setStroke(dp(1), 0x33FFFFFF)
+            }
+        }
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), pressed)
+            addState(intArrayOf(), normal)
+        }
+    }
+
+    private fun createGroupHeaderBg(): StateListDrawable {
+        val pressed = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(6).toFloat()
+            setColor(0x2CFFFFFF)
+        }
+        val normal = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(6).toFloat()
+            setColor(0x18FFFFFF)
+        }
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), pressed)
+            addState(intArrayOf(), normal)
+        }
+    }
+
     // ============================================================
-    // Channel Logo Extraction & Async Loader
+    // Channel Logo & Group Extraction + Async Loader
     // ============================================================
-    private fun extractChannelLogosFromM3u(rawText: String) {
-        val byUrl = mutableMapOf<String, String>()
-        val byIdx = mutableMapOf<Int, String>()
+    private fun clearPlaylistMetadataCache() {
+        channelLogoByUrl = emptyMap()
+        channelLogoByIndex = emptyMap()
+        channelGroupByUrl = emptyMap()
+        channelGroupByIndex = emptyMap()
+        selectedPlaylistGroup = null
+        collapsedPlaylistGroups.clear()
+    }
+
+    private fun extractChannelMetadataFromM3u(rawText: String) {
+        val logoByUrl = mutableMapOf<String, String>()
+        val logoByIdx = mutableMapOf<Int, String>()
+        val grpByUrl = mutableMapOf<String, String>()
+        val grpByIdx = mutableMapOf<Int, String>()
+
         val lines = rawText.replace("\r\n", "\n").replace('\r', '\n').split('\n')
         var pendingLogo: String? = null
+        var pendingGroup: String? = null
         var channelIndex = 0
+
         val logoAttrRegex = Regex("""(?:tvg-logo|logo)\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        val groupAttrRegex = Regex("""group-title\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
 
         for (rawLine in lines) {
             val line = rawLine.trim()
             if (line.isEmpty()) continue
-            if (line.startsWith("#EXTINF", ignoreCase = true)) {
-                pendingLogo = logoAttrRegex.find(line)?.groupValues?.get(1)?.trim()
-            } else if (line.startsWith("#EXTIMG", ignoreCase = true)) {
-                val imgVal = line.substringAfter(":", "").trim()
-                if (imgVal.isNotEmpty()) pendingLogo = imgVal
-            } else if (!line.startsWith("#")) {
-                if (!pendingLogo.isNullOrEmpty()) {
-                    byUrl[line] = pendingLogo
-                    byIdx[channelIndex] = pendingLogo
+            when {
+                line.startsWith("#EXTINF", ignoreCase = true) -> {
+                    pendingLogo = logoAttrRegex.find(line)?.groupValues?.get(1)?.trim()
+                    val g = groupAttrRegex.find(line)?.groupValues?.get(1)?.trim()
+                    if (!g.isNullOrEmpty()) {
+                        pendingGroup = g
+                    }
                 }
-                pendingLogo = null
-                channelIndex++
+
+                line.startsWith("#EXTIMG", ignoreCase = true) -> {
+                    val imgVal = line.substringAfter(":", "").trim()
+                    if (imgVal.isNotEmpty()) pendingLogo = imgVal
+                }
+
+                line.startsWith("#EXTGRP", ignoreCase = true) -> {
+                    val grpVal = line.substringAfter(":", "").trim()
+                    if (grpVal.isNotEmpty()) pendingGroup = grpVal
+                }
+
+                !line.startsWith("#") -> {
+                    if (!pendingLogo.isNullOrEmpty()) {
+                        logoByUrl[line] = pendingLogo
+                        logoByIdx[channelIndex] = pendingLogo
+                    }
+                    if (!pendingGroup.isNullOrEmpty()) {
+                        grpByUrl[line] = pendingGroup
+                        grpByIdx[channelIndex] = pendingGroup
+                    }
+                    pendingLogo = null
+                    pendingGroup = null
+                    channelIndex++
+                }
             }
         }
-        channelLogoByUrl = byUrl
-        channelLogoByIndex = byIdx
+        channelLogoByUrl = logoByUrl
+        channelLogoByIndex = logoByIdx
+        channelGroupByUrl = grpByUrl
+        channelGroupByIndex = grpByIdx
+        selectedPlaylistGroup = null
+        collapsedPlaylistGroups.clear()
+    }
+
+    private fun resolveChannelGroup(index: Int, ch: M3uChannel): String {
+        val raw = ch.groupTitle?.trim()?.takeIf { it.isNotEmpty() }
+            ?: channelGroupByUrl[ch.streamUrl]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: channelGroupByIndex[index]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: DEFAULT_GROUP_NAME
+        return raw
     }
 
     private fun resolveChannelLogoUrl(index: Int, ch: M3uChannel): String? {
@@ -750,7 +848,6 @@ class MainActivity : AppCompatActivity() {
         fallbackIcon.visibility = View.VISIBLE
 
         if (!inFlightLogoUrls.add(logoUrl)) {
-            // Sedang diunduh oleh item lain; jadwalkan pengecekan cache singkat
             hudHandler.postDelayed({
                 if (imageView.tag == logoUrl) {
                     val ready = logoBitmapCache.get(logoUrl)
@@ -847,7 +944,7 @@ class MainActivity : AppCompatActivity() {
                     var total = 0
                     while (input.read(data).also { n = it } != -1) {
                         total += n
-                        if (total > 2 * 1024 * 1024) return null // Batasi maks 2MB per logo
+                        if (total > 2 * 1024 * 1024) return null
                         buffer.write(data, 0, n)
                     }
                     buffer.toByteArray()
@@ -1608,12 +1705,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ============================================================
-    // Right-Side Playlist Drawer (dengan Channel Logo)
+    // Right-Side Playlist Drawer (M3U Grouping + Channel Logo)
     // ============================================================
     private fun openPlaylistDrawer() {
         if (loadedChannels.size <= 1) return
         closeSubtitleSyncPanel(revertChanges = false)
         isPlaylistDrawerOpen = true
+        val currentIdx = loadedChannels.indexOf(currentChannel)
+        if (currentIdx >= 0) {
+            val activeGroup = resolveChannelGroup(currentIdx, loadedChannels[currentIdx])
+            collapsedPlaylistGroups.remove(activeGroup)
+        }
         rebuildPlaylistDrawerItems()
         binding.playlistDrawer.visibility = View.VISIBLE
         binding.btnDrawerHandle.visibility = View.GONE
@@ -1634,12 +1736,90 @@ class MainActivity : AppCompatActivity() {
     private fun rebuildPlaylistDrawerItems() {
         val container = binding.drawerListContainer
         container.removeAllViews()
-        binding.tvDrawerCount.text = "${loadedChannels.size} ch"
 
         val currentIdx = loadedChannels.indexOf(currentChannel)
 
-        loadedChannels.forEachIndexed { index, ch ->
+        // Kumpulkan grup dengan mempertahankan urutan kemunculan di M3U
+        data class IndexedChannel(val index: Int, val channel: M3uChannel, val group: String)
+
+        val indexedAll = loadedChannels.mapIndexed { idx, ch ->
+            IndexedChannel(idx, ch, resolveChannelGroup(idx, ch))
+        }
+        val groupedMap = linkedMapOf<String, MutableList<IndexedChannel>>()
+        for (item in indexedAll) {
+            groupedMap.getOrPut(item.group) { mutableListOf() }.add(item)
+        }
+
+        // Validasi selectedPlaylistGroup jika playlist baru berubah
+        if (selectedPlaylistGroup != null && !groupedMap.containsKey(selectedPlaylistGroup)) {
+            selectedPlaylistGroup = null
+        }
+
+        val visibleCount = if (selectedPlaylistGroup == null) {
+            loadedChannels.size
+        } else {
+            groupedMap[selectedPlaylistGroup]?.size ?: 0
+        }
+        binding.tvDrawerCount.text = if (selectedPlaylistGroup == null) {
+            "${loadedChannels.size} ch • ${groupedMap.size} grup"
+        } else {
+            "$visibleCount/${loadedChannels.size} ch"
+        }
+
+        // Bar Chip Filter Grup Horizontal jika terdapat > 1 grup M3U
+        if (groupedMap.size > 1) {
+            val chipScroll = HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+            }
+            val chipRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+
+            fun addFilterChip(label: String, groupKey: String?) {
+                val isSelected = selectedPlaylistGroup == groupKey
+                val chip = TextView(this).apply {
+                    text = label
+                    textSize = 11.5f
+                    setTypeface(typeface, if (isSelected) Typeface.BOLD else Typeface.NORMAL)
+                    setTextColor(if (isSelected) Color.WHITE else 0xFFCCCCCC.toInt())
+                    setPadding(dp(11), dp(5), dp(11), dp(5))
+                    background = createGroupChipBg(isSelected)
+                    isClickable = true
+                    isFocusable = true
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        marginEnd = dp(6)
+                    }
+                    setOnClickListener {
+                        selectedPlaylistGroup = groupKey
+                        if (groupKey != null) {
+                            collapsedPlaylistGroups.remove(groupKey)
+                        }
+                        rebuildPlaylistDrawerItems()
+                    }
+                }
+                chipRow.addView(chip)
+            }
+
+            addFilterChip("Semua (${loadedChannels.size})", null)
+            groupedMap.forEach { (grpName, list) ->
+                addFilterChip("$grpName (${list.size})", grpName)
+            }
+
+            chipScroll.addView(chipRow)
+            container.addView(chipScroll)
+        }
+
+        fun buildChannelCard(item: IndexedChannel): LinearLayout {
+            val index = item.index
+            val ch = item.channel
+            val groupStr = item.group
             val isSelected = index == currentIdx
+
             val itemRoot = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(10), dp(10), dp(10), dp(10))
@@ -1732,7 +1912,6 @@ class MainActivity : AppCompatActivity() {
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
             }
-            val groupStr = ch.groupTitle?.takeIf { it.isNotBlank() } ?: "Channel"
             val drmTag = ch.drmScheme?.takeIf { it.isNotBlank() }?.uppercase()?.let { " • $it" } ?: ""
             val hostStr = runCatching { Uri.parse(ch.streamUrl).host }.getOrNull() ?: "Stream"
             val tvMeta = TextView(this).apply {
@@ -1759,8 +1938,74 @@ class MainActivity : AppCompatActivity() {
                 setPadding(0, dp(6), 0, 0)
             }
             itemRoot.addView(tvDesc)
+            return itemRoot
+        }
 
-            container.addView(itemRoot)
+        val targetGroups: Map<String, List<IndexedChannel>> = if (selectedPlaylistGroup != null) {
+            val selectedName = selectedPlaylistGroup!!
+            mapOf(selectedName to (groupedMap[selectedName] ?: emptyList()))
+        } else {
+            groupedMap
+        }
+
+        val showGroupHeaders = groupedMap.size > 1
+        targetGroups.forEach { (grpName, itemsInGroup) ->
+            val isCollapsed = (selectedPlaylistGroup == null) && collapsedPlaylistGroups.contains(grpName)
+            val hasPlayingChannel = itemsInGroup.any { it.index == currentIdx }
+
+            if (showGroupHeaders) {
+                val headerRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(10), dp(7), dp(10), dp(7))
+                    background = createGroupHeaderBg()
+                    isClickable = true
+                    isFocusable = true
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        setMargins(dp(8), dp(6), dp(8), dp(2))
+                    }
+                    if (selectedPlaylistGroup == null) {
+                        setOnClickListener {
+                            if (collapsedPlaylistGroups.contains(grpName)) {
+                                collapsedPlaylistGroups.remove(grpName)
+                            } else {
+                                collapsedPlaylistGroups.add(grpName)
+                            }
+                            rebuildPlaylistDrawerItems()
+                        }
+                    }
+                }
+
+                val arrow = if (selectedPlaylistGroup != null) "▣" else if (isCollapsed) "▸" else "▾"
+                val tvGroupTitle = TextView(this).apply {
+                    text = "$arrow  $grpName"
+                    textSize = 12f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(if (hasPlayingChannel) 0xFF8AB4F8.toInt() else 0xFFE0E0E0.toInt())
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val tvGroupCount = TextView(this).apply {
+                    text = "${itemsInGroup.size}"
+                    textSize = 11f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(0xFFB0BEC5.toInt())
+                    setPadding(dp(6), 0, 0, 0)
+                }
+                headerRow.addView(tvGroupTitle)
+                headerRow.addView(tvGroupCount)
+                container.addView(headerRow)
+            }
+
+            if (!isCollapsed) {
+                itemsInGroup.forEach { item ->
+                    container.addView(buildChannelCard(item))
+                }
+            }
         }
     }
 
@@ -2791,7 +3036,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ============================================================
-    // Compact Subtitle Options Dialog (tanpa tulisan jenis sub)
+    // Compact Subtitle Options Dialog
     // ============================================================
     private fun showSubtitleOptionsDialog() {
         val dialog = Dialog(this)
@@ -3302,32 +3547,125 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ============================================================
+    // Deteksi HLS (.m3u8) vs M3U Playlist
+    // ============================================================
+    private fun isHlsM3u8Uri(uri: Uri): Boolean {
+        val cleanUrl = uri.toString().substringBefore('?').substringBefore('#').lowercase(Locale.US)
+        if (cleanUrl.endsWith(".m3u8")) return true
+
+        val pathLower = uri.path?.lowercase(Locale.US).orEmpty()
+        if (pathLower.endsWith(".m3u8")) return true
+
+        val segmentLower = uri.lastPathSegment?.lowercase(Locale.US).orEmpty()
+        if (segmentLower.endsWith(".m3u8")) return true
+
+        if (uri.scheme.equals("content", ignoreCase = true)) {
+            val mime = runCatching { contentResolver.getType(uri)?.lowercase(Locale.US) }.getOrNull().orEmpty()
+            if (mime.contains("mpegurl") || mime.contains("m3u8")) return true
+
+            val displayName = queryContentDisplayName(uri)?.lowercase(Locale.US).orEmpty()
+            if (displayName.endsWith(".m3u8")) return true
+        }
+        return false
+    }
+
+    private fun isM3uPlaylistUri(uri: Uri): Boolean {
+        if (isHlsM3u8Uri(uri)) return false
+        val cleanUrl = uri.toString().substringBefore('?').substringBefore('#').lowercase(Locale.US)
+        if (cleanUrl.endsWith(".m3u")) return true
+
+        val displayName = if (uri.scheme.equals("content", ignoreCase = true)) {
+            queryContentDisplayName(uri)?.lowercase(Locale.US).orEmpty()
+        } else {
+            uri.lastPathSegment?.lowercase(Locale.US).orEmpty()
+        }
+        if (displayName.endsWith(".m3u")) return true
+
+        val fullLower = uri.toString().lowercase(Locale.US)
+        return Regex("""\.m3u(?:$|[/?#&])""").containsMatchIn(fullLower) ||
+            fullLower.contains("playlist")
+    }
+
+    private fun isHlsManifestContent(rawText: String): Boolean {
+        val head = rawText.removePrefix("\uFEFF").trimStart().take(3000).uppercase(Locale.US)
+        if (!head.contains("#EXTM3U")) return false
+        val hlsDirectives = listOf(
+            "#EXT-X-VERSION",
+            "#EXT-X-TARGETDURATION",
+            "#EXT-X-STREAM-INF",
+            "#EXT-X-MEDIA",
+            "#EXT-X-MEDIA-SEQUENCE",
+            "#EXT-X-PLAYLIST-TYPE",
+            "#EXT-X-ENDLIST",
+            "#EXT-X-KEY",
+            "#EXT-X-INDEPENDENT-SEGMENTS",
+            "#EXT-X-MAP"
+        )
+        return hlsDirectives.any { head.contains(it) }
+    }
+
+    private fun queryContentDisplayName(uri: Uri): String? {
+        return runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) cursor.getString(idx) else null
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+    }
+
+    private fun resolveTitleFromUri(uri: Uri, fallback: String): String {
+        val fromDisplay = if (uri.scheme.equals("content", ignoreCase = true)) {
+            queryContentDisplayName(uri)?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        val fromSegment = uri.lastPathSegment
+            ?.substringAfterLast('/')
+            ?.substringBefore('?')
+            ?.takeIf { it.isNotBlank() }
+        return fromDisplay ?: fromSegment ?: fallback
+    }
+
+    private fun playAsSingleStream(uri: Uri, defaultTitle: String = "HLS Stream") {
+        playlistLoadGeneration++
+        clearPlaylistMetadataCache()
+        val title = resolveTitleFromUri(uri, defaultTitle)
+        val singleChannel = M3uChannel(title = title, streamUrl = uri.toString())
+        loadedChannels = listOf(singleChannel)
+        updatePlaylistActionVisibility(1)
+        playChannel(singleChannel)
+    }
+
     private fun handleIncomingIntent(intent: Intent?) {
         val uri = extractUriFromIntent(intent)
         if (uri == null) {
             playlistLoadGeneration++
-            channelLogoByUrl = emptyMap()
-            channelLogoByIndex = emptyMap()
+            clearPlaylistMetadataCache()
             loadedChannels = listOf(defaultChannel)
             updatePlaylistActionVisibility(1)
             playChannel(defaultChannel)
             return
         }
 
-        val unwrappedStream = extractStreamParamIfPresent(uri)
-        val uriStr = uri.toString().lowercase(Locale.US)
-        val isPlaylist = uriStr.contains(".m3u") || uriStr.contains("playlist")
+        // File atau URL .m3u8 selalu dianggap sebagai 1 streaming media utuh (bukan playlist)
+        if (isHlsM3u8Uri(uri)) {
+            playAsSingleStream(uri)
+            return
+        }
 
-        if (isPlaylist) {
+        val unwrappedStream = extractStreamParamIfPresent(uri)
+        if (unwrappedStream != null) {
+            playAsSingleStream(Uri.parse(unwrappedStream), defaultTitle = "Stream Intent")
+            return
+        }
+
+        if (isM3uPlaylistUri(uri)) {
             loadM3uFromUri(uri)
-        } else if (unwrappedStream != null) {
-            playlistLoadGeneration++
-            channelLogoByUrl = emptyMap()
-            channelLogoByIndex = emptyMap()
-            val ch = M3uChannel(title = "Stream Intent", streamUrl = unwrappedStream)
-            loadedChannels = listOf(ch)
-            updatePlaylistActionVisibility(1)
-            playChannel(ch)
         } else {
             loadM3uOrDirectStream(uri)
         }
@@ -3336,10 +3674,12 @@ class MainActivity : AppCompatActivity() {
     private fun extractStreamParamIfPresent(uri: Uri): String? {
         val streamVal = uri.getQueryParameter("stream")?.trim()
         if (!streamVal.isNullOrEmpty() &&
-            (streamVal.startsWith("http://", true) || streamVal.startsWith("https://", true)) &&
-            !streamVal.contains(".m3u", true)
+            (streamVal.startsWith("http://", true) || streamVal.startsWith("https://", true))
         ) {
-            return streamVal
+            val innerUri = Uri.parse(streamVal)
+            if (!isM3uPlaylistUri(innerUri)) {
+                return streamVal
+            }
         }
         return null
     }
@@ -3360,14 +3700,30 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadM3uOrDirectStream(uri: Uri) {
+        if (isHlsM3u8Uri(uri)) {
+            playAsSingleStream(uri)
+            return
+        }
+
         val generation = ++playlistLoadGeneration
         binding.loadingSpinner.visibility = View.VISIBLE
         setCenterControlsVisible(false)
         thread(name = "StreamLoader-$generation") {
             try {
                 val rawText = readTextFromUri(uri)
+                // Jika isi manifest adalah HLS (.m3u8), perlakukan sebagai 1 streaming media utuh
+                if (isHlsManifestContent(rawText)) {
+                    if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@thread
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@runOnUiThread
+                        binding.loadingSpinner.visibility = View.GONE
+                        playAsSingleStream(uri)
+                    }
+                    return@thread
+                }
+
                 val channels = M3uParser.parse(rawText)
-                extractChannelLogosFromM3u(rawText)
+                extractChannelMetadataFromM3u(rawText)
                 if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@thread
                 runOnUiThread {
                     if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@runOnUiThread
@@ -3377,12 +3733,7 @@ class MainActivity : AppCompatActivity() {
                         updatePlaylistActionVisibility(channels.size)
                         playChannel(channels.first())
                     } else {
-                        channelLogoByUrl = emptyMap()
-                        channelLogoByIndex = emptyMap()
-                        val direct = M3uChannel(title = "Stream", streamUrl = uri.toString())
-                        loadedChannels = listOf(direct)
-                        updatePlaylistActionVisibility(1)
-                        playChannel(direct)
+                        playAsSingleStream(uri, defaultTitle = "Stream")
                     }
                 }
             } catch (_: Exception) {
@@ -3390,26 +3741,36 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@runOnUiThread
                     binding.loadingSpinner.visibility = View.GONE
-                    channelLogoByUrl = emptyMap()
-                    channelLogoByIndex = emptyMap()
-                    val direct = M3uChannel(title = "Stream", streamUrl = uri.toString())
-                    loadedChannels = listOf(direct)
-                    updatePlaylistActionVisibility(1)
-                    playChannel(direct)
+                    playAsSingleStream(uri, defaultTitle = "Stream")
                 }
             }
         }
     }
 
     private fun loadM3uFromUri(uri: Uri) {
+        if (isHlsM3u8Uri(uri)) {
+            playAsSingleStream(uri)
+            return
+        }
+
         val generation = ++playlistLoadGeneration
         binding.loadingSpinner.visibility = View.VISIBLE
         setCenterControlsVisible(false)
         thread(name = "M3uLoader-$generation") {
             try {
                 val rawText = readTextFromUri(uri)
+                if (isHlsManifestContent(rawText)) {
+                    if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@thread
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@runOnUiThread
+                        binding.loadingSpinner.visibility = View.GONE
+                        playAsSingleStream(uri)
+                    }
+                    return@thread
+                }
+
                 val channels = M3uParser.parse(rawText)
-                extractChannelLogosFromM3u(rawText)
+                extractChannelMetadataFromM3u(rawText)
                 if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@thread
                 runOnUiThread {
                     if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@runOnUiThread
@@ -3531,8 +3892,9 @@ class MainActivity : AppCompatActivity() {
         }
         val unifiedDataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
 
+        val streamUri = Uri.parse(channel.streamUrl)
         val mimeType = when {
-            channel.streamUrl.contains(".m3u8", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
+            isHlsM3u8Uri(streamUri) || channel.streamUrl.contains(".m3u8", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
             channel.streamUrl.contains(".mpd", ignoreCase = true) -> MimeTypes.APPLICATION_MPD
             else -> null
         }
@@ -3565,7 +3927,7 @@ class MainActivity : AppCompatActivity() {
             else -> null
         }
 
-        val mediaItemBuilder = MediaItem.Builder().setUri(Uri.parse(channel.streamUrl))
+        val mediaItemBuilder = MediaItem.Builder().setUri(streamUri)
         if (mimeType != null) {
             mediaItemBuilder.setMimeType(mimeType)
         }
