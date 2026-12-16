@@ -23,7 +23,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.provider.OpenableColumns
 import android.text.InputType
 import android.text.TextUtils
 import android.util.Log
@@ -38,6 +37,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
@@ -45,6 +45,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.text.HtmlCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -57,6 +58,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.VideoSize
+import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -87,6 +89,7 @@ import java.util.Locale
 import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 class MainActivity : AppCompatActivity() {
     private val typeface: Typeface = Typeface.DEFAULT
@@ -97,13 +100,22 @@ class MainActivity : AppCompatActivity() {
         val text: String
     )
 
+    private data class CueRowHolder(
+        val row: LinearLayout,
+        val tvTime: TextView,
+        val tvText: TextView,
+        val progressBar: ProgressBar,
+        val cue: SubtitleCueItem
+    )
+
     companion object {
         private const val TAG = "DRMStreamer"
-        private const val MIN_SUBTITLE_OFFSET_MS = -15_000L
-        private const val MAX_SUBTITLE_OFFSET_MS = 15_000L
+        private const val MIN_SUBTITLE_OFFSET_MS = -600_000L // -10 menit
+        private const val MAX_SUBTITLE_OFFSET_MS = 600_000L  // +10 menit
+        private const val SEEKBAR_RANGE_MS = 30_000L         // jendela halus seekbar +-30 detik
         private const val SUBTITLE_OFFSET_STEP_MS = 100L
-        private const val SUBTITLE_SEEKBAR_MAX = 300 // -15s..+15s step 100ms => 0..300 (center 150)
-        private const val SUBTITLE_SEEKBAR_CENTER = 150
+        private const val SUBTITLE_SEEKBAR_MAX = 600         // -30s..+30s step 100ms
+        private const val SUBTITLE_SEEKBAR_CENTER = 300
     }
 
     private lateinit var binding: ActivityMainBinding
@@ -112,7 +124,6 @@ class MainActivity : AppCompatActivity() {
     private var loadedChannels: List<M3uChannel> = emptyList()
     private var currentChannel: M3uChannel? = null
     private var externalSubtitleUri: Uri? = null
-    private var externalSubtitleMime: String = MimeTypes.APPLICATION_SUBRIP
     private var subtitleDisabledByUser = false
     private var lastKnownPlaybackPositionMs: Long = 0L
 
@@ -124,13 +135,22 @@ class MainActivity : AppCompatActivity() {
 
     // Subtitle sync state
     private var subtitleOffsetMs: Long = 0L
+    private var initialSubtitleOffsetBeforeSync: Long = 0L
     private var isSubtitleSyncPanelOpen = false
     private val externalSubtitleCues = mutableListOf<SubtitleCueItem>()
     private val embeddedSubtitleCues = mutableListOf<SubtitleCueItem>()
     private var activeSubtitleCues: List<SubtitleCueItem> = emptyList()
-    private var cueRowEntries: MutableList<Pair<LinearLayout, SubtitleCueItem>> = mutableListOf()
+    private val cueRowHolders = mutableListOf<CueRowHolder>()
     private var lastHighlightedCueStartMs: Long? = null
     private var selectedSyncCueStartMs: Long? = null
+    private var lastRenderedExternalCueKey: String = ""
+    private var lastManualCueScrollElapsedMs: Long = 0L
+    private var tvSyncStatusDesc: TextView? = null
+
+    // Precision 1ms slide gesture state saat Sync Panel terbuka
+    private var isSyncSliding = false
+    private var syncSlideStartX = 0f
+    private var syncSlideStartOffsetMs = 0L
 
     private var isPlaylistDrawerOpen = false
     private var isScreenLocked = false
@@ -186,11 +206,23 @@ class MainActivity : AppCompatActivity() {
             binding.playerView.hideController()
         }
     }
-    private val syncHighlightRunnable = object : Runnable {
+
+    // Loop sinkronisasi real-time: 33ms (~30fps) saat panel sync terbuka, 80ms saat pemutaran biasa
+    private val subtitleRenderTickRunnable = object : Runnable {
         override fun run() {
-            if (!isSubtitleSyncPanelOpen) return
-            updateSyncPanelRuntimeState()
-            hudHandler.postDelayed(this, 200L)
+            val hasExt = externalSubtitleUri != null && !subtitleDisabledByUser && externalSubtitleCues.isNotEmpty()
+            if (hasExt) {
+                renderExternalSubtitlesAtCurrentPosition(force = false)
+            }
+            if (isSubtitleSyncPanelOpen) {
+                updateSyncPanelRuntimeState()
+            }
+            val exo = player
+            val shouldKeepTicking = isSubtitleSyncPanelOpen || (hasExt && exo != null && exo.isPlaying)
+            if (shouldKeepTicking) {
+                val interval = if (isSubtitleSyncPanelOpen) 33L else 80L
+                hudHandler.postDelayed(this, interval)
+            }
         }
     }
 
@@ -286,43 +318,226 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupSubtitleSyncPanel() {
+        // Deteksi sentuhan manual pada ScrollView agar auto-scroll tidak melawan pengguna
+        (binding.subtitleCueListContainer.parent as? ScrollView)?.setOnTouchListener { _, event ->
+            if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_MOVE) {
+                lastManualCueScrollElapsedMs = SystemClock.elapsedRealtime()
+            }
+            false
+        }
+
+        // Tambahkan deskripsi status presisi & bar kontrol mikro (-1ms / +1ms / -500ms / +500ms) ke panel sync
+        val panelRoot = binding.subtitleSyncPanel
+        val headerIdx = (0 until panelRoot.childCount).firstOrNull {
+            panelRoot.getChildAt(it).id == binding.tvSubtitleSyncPos.id ||
+                (panelRoot.getChildAt(it) as? android.view.ViewGroup)?.findViewById<View>(binding.tvSubtitleSyncPos.id) != null
+        } ?: 0
+
+        val statusDesc = TextView(this).apply {
+            textSize = 10.5f
+            setTextColor(0xFFB0BEC5.toInt())
+            setPadding(dp(4), dp(2), dp(4), dp(4))
+            text = "Sinkronisasi normal (0 ms) • Geser kiri/kanan pada video untuk presisi 1 ms"
+        }
+        tvSyncStatusDesc = statusDesc
+        panelRoot.addView(statusDesc, (headerIdx + 1).coerceAtMost(panelRoot.childCount))
+
+        // Bar tombol presisi: -500ms | -1ms | +1ms | +500ms
+        val microBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(2), 0, dp(4))
+        }
+        val microButtons = listOf(
+            "-500ms" to -500L,
+            "-1ms" to -1L,
+            "+1ms" to 1L,
+            "+500ms" to 500L
+        )
+        microButtons.forEach { (label, delta) ->
+            val btn = TextView(this).apply {
+                text = label
+                textSize = 11f
+                setTypeface(typeface, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                setPadding(dp(6), dp(5), dp(6), dp(5))
+                background = createSelectableRowBg(true)
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(dp(2), 0, dp(2), 0)
+                }
+                setOnClickListener {
+                    nudgeSubtitleOffset(delta, showHud = true)
+                }
+            }
+            microBar.addView(btn)
+        }
+        panelRoot.addView(microBar, (headerIdx + 2).coerceAtMost(panelRoot.childCount))
+
+        // Ketuk angka offset untuk mengetik nilai ms secara langsung (mis. 102643 atau -450)
+        binding.tvSubtitleSyncOffset.isClickable = true
+        binding.tvSubtitleSyncOffset.isFocusable = true
+        binding.tvSubtitleSyncOffset.setOnClickListener {
+            showManualOffsetInputDialog()
+        }
+
+        // Tombol Close / X berfungsi sebagai Batalkan (mengembalikan offset awal sebelum sync dibuka)
         binding.btnSubSyncClose.setOnClickListener {
-            closeSubtitleSyncPanel()
+            closeSubtitleSyncPanel(revertChanges = true)
         }
-        binding.btnSubOffsetMinus.setOnClickListener {
-            val newOffset = (subtitleOffsetMs - SUBTITLE_OFFSET_STEP_MS)
-                .coerceIn(MIN_SUBTITLE_OFFSET_MS, MAX_SUBTITLE_OFFSET_MS)
-            setSubtitleOffsetInternal(newOffset, applyNow = true)
-        }
-        binding.btnSubOffsetPlus.setOnClickListener {
-            val newOffset = (subtitleOffsetMs + SUBTITLE_OFFSET_STEP_MS)
-                .coerceIn(MIN_SUBTITLE_OFFSET_MS, MAX_SUBTITLE_OFFSET_MS)
-            setSubtitleOffsetInternal(newOffset, applyNow = true)
-        }
+
+        // Tombol - dan + utama: langkah 10ms per klik, mendukung tekan-tahan (hold-to-repeat)
+        attachHoldRepeater(binding.btnSubOffsetMinus, -10L)
+        attachHoldRepeater(binding.btnSubOffsetPlus, 10L)
+
         binding.btnSubOffsetReset.setOnClickListener {
-            setSubtitleOffsetInternal(0L, applyNow = true)
+            setSubtitleOffsetInternal(0L, applyEmbeddedNow = true)
+            showGestureHud("Subtitle Reset (0 ms)")
         }
         binding.btnSubOffsetApply.setOnClickListener {
-            applySubtitleOffsetPreservingPosition()
-            closeSubtitleSyncPanel()
+            if (externalSubtitleUri == null && !subtitleDisabledByUser) {
+                applyEmbeddedSubtitleOffsetPreservingPosition()
+            }
+            closeSubtitleSyncPanel(revertChanges = false)
+            showGestureHud("Applied ${formatOffsetShort(subtitleOffsetMs)}")
         }
+        binding.subtitleOffsetSeekBar.max = SUBTITLE_SEEKBAR_MAX
         binding.subtitleOffsetSeekBar.setOnSeekBarChangeListener(
             object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                     if (!fromUser) return
                     val newOffset = (progress - SUBTITLE_SEEKBAR_CENTER) * SUBTITLE_OFFSET_STEP_MS
-                    subtitleOffsetMs = newOffset.toLong()
-                    updateSubtitleSyncOffsetUi()
+                    setSubtitleOffsetInternal(newOffset, applyEmbeddedNow = false)
                 }
 
                 override fun onStartTrackingTouch(seekBar: SeekBar?) {}
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {
                     updateSubtitleSyncOffsetUi()
-                    applySubtitleOffsetPreservingPosition()
+                    if (externalSubtitleUri == null && !subtitleDisabledByUser) {
+                        applyEmbeddedSubtitleOffsetPreservingPosition()
+                    }
                     showGestureHud("Subtitle ${formatOffsetShort(subtitleOffsetMs)}")
                 }
             }
         )
+    }
+
+    private fun attachHoldRepeater(view: View, stepMs: Long) {
+        var repeatRunnable: Runnable? = null
+        view.setOnClickListener {
+            nudgeSubtitleOffset(stepMs, showHud = true)
+        }
+        view.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    val r = object : Runnable {
+                        override fun run() {
+                            if (!v.isPressed) return
+                            nudgeSubtitleOffset(stepMs, showHud = true)
+                            hudHandler.postDelayed(this, 65L)
+                        }
+                    }
+                    repeatRunnable = r
+                    hudHandler.postDelayed(r, 380L)
+                }
+
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    repeatRunnable?.let { hudHandler.removeCallbacks(it) }
+                    repeatRunnable = null
+                    if (externalSubtitleUri == null && !subtitleDisabledByUser) {
+                        applyEmbeddedSubtitleOffsetPreservingPosition()
+                    }
+                }
+            }
+            false
+        }
+    }
+
+    private fun showManualOffsetInputDialog() {
+        val dialog = Dialog(this)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_dialog_translucent)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        val title = TextView(this).apply {
+            text = "Input Offset Subtitel (ms)"
+            textSize = 14f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(dp(2), 0, dp(2), dp(6))
+        }
+        root.addView(title)
+
+        val input = EditText(this).apply {
+            setText(subtitleOffsetMs.toString())
+            setSelection(text.length)
+            hint = "Contoh: 102643 atau -450"
+            setTextColor(Color.WHITE)
+            setHintTextColor(0xFF888888.toInt())
+            textSize = 14f
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
+            isSingleLine = true
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(6).toFloat()
+                setColor(0x33FFFFFF)
+                setStroke(dp(1), 0x55FFFFFF)
+            }
+        }
+        root.addView(input, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, dp(8), 0, 0)
+        }
+        val btnCancel = TextView(this).apply {
+            text = "Batal"
+            textSize = 13f
+            setTextColor(0xFFCCCCCC.toInt())
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            isClickable = true
+            setOnClickListener { dialog.dismiss() }
+        }
+        val btnOk = TextView(this).apply {
+            text = "OK"
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            isClickable = true
+            setOnClickListener {
+                val parsed = input.text.toString().trim().toLongOrNull()
+                if (parsed != null) {
+                    dialog.dismiss()
+                    setSubtitleOffsetInternal(parsed, applyEmbeddedNow = true)
+                    showGestureHud("Subtitle ${formatOffsetShort(subtitleOffsetMs)}")
+                } else {
+                    Toast.makeText(this@MainActivity, "Angka ms tidak valid", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        btnRow.addView(btnCancel)
+        btnRow.addView(btnOk)
+        root.addView(btnRow)
+
+        dialog.setContentView(root)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setDimAmount(0.25f)
+            val baseW = binding.playerView.width.takeIf { it > 0 }
+                ?: resources.displayMetrics.widthPixels
+            val dialogW = minOf(dp(300), (baseW * 0.72f).toInt()).coerceAtLeast(dp(220))
+            setLayout(dialogW, WindowManager.LayoutParams.WRAP_CONTENT)
+        }
+        dialog.show()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -342,13 +557,14 @@ class MainActivity : AppCompatActivity() {
                 resetSpeed = false
             )
         }
+        scheduleSubtitleRenderLoop()
     }
 
     override fun onStop() {
         super.onStop()
         lastKnownPlaybackPositionMs = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
         resetLongPressState()
-        hudHandler.removeCallbacks(syncHighlightRunnable)
+        hudHandler.removeCallbacks(subtitleRenderTickRunnable)
         hudHandler.removeCallbacks(hideHudRunnable)
         hudHandler.removeCallbacks(hideSpeedHudRunnable)
         hudHandler.removeCallbacks(suppressControllerRunnable)
@@ -368,7 +584,7 @@ class MainActivity : AppCompatActivity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when {
-            isSubtitleSyncPanelOpen -> closeSubtitleSyncPanel()
+            isSubtitleSyncPanelOpen -> closeSubtitleSyncPanel(revertChanges = true)
             isPlaylistDrawerOpen -> closePlaylistDrawer()
             else -> super.onBackPressed()
         }
@@ -381,7 +597,7 @@ class MainActivity : AppCompatActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         if (isInPictureInPictureMode) {
             closePlaylistDrawer()
-            closeSubtitleSyncPanel()
+            closeSubtitleSyncPanel(revertChanges = false)
         }
         binding.playerView.useController = !isInPictureInPictureMode && !isScreenLocked
         binding.tvGestureHud.visibility = View.GONE
@@ -407,7 +623,7 @@ class MainActivity : AppCompatActivity() {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(8).toFloat()
             if (selected) {
-                setColor(0x24FFFFFF)
+                setColor(0x28FFFFFF)
             } else {
                 setColor(Color.TRANSPARENT)
             }
@@ -441,7 +657,85 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ============================================================
-    // Subtitle Sync Panel (Left side, compact)
+    // Direct External Subtitle Rendering Engine (1ms precision)
+    // ============================================================
+    private fun scheduleSubtitleRenderLoop() {
+        hudHandler.removeCallbacks(subtitleRenderTickRunnable)
+        val hasExt = externalSubtitleUri != null && !subtitleDisabledByUser && externalSubtitleCues.isNotEmpty()
+        if (isSubtitleSyncPanelOpen || (hasExt && player?.isPlaying == true)) {
+            hudHandler.post(subtitleRenderTickRunnable)
+        }
+    }
+
+    private fun renderExternalSubtitlesAtCurrentPosition(force: Boolean) {
+        val subtitleView = binding.playerView.subtitleView ?: return
+        if (subtitleDisabledByUser || externalSubtitleUri == null || externalSubtitleCues.isEmpty()) {
+            if (lastRenderedExternalCueKey.isNotEmpty() || force) {
+                lastRenderedExternalCueKey = ""
+                subtitleView.setCues(emptyList())
+            }
+            return
+        }
+
+        val videoPosMs = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        // effectiveCueStart = cue.startMs + subtitleOffsetMs => cueTime = videoPosMs - subtitleOffsetMs
+        val targetSubTimeMs = videoPosMs - subtitleOffsetMs
+
+        val matchingCues = findMatchingCuesAtTime(externalSubtitleCues, targetSubTimeMs)
+        val key = if (matchingCues.isEmpty()) {
+            ""
+        } else {
+            matchingCues.joinToString("|") { "${it.startMs}:${it.endMs}:${it.text}" }
+        }
+
+        if (!force && key == lastRenderedExternalCueKey) return
+        lastRenderedExternalCueKey = key
+
+        if (matchingCues.isEmpty()) {
+            subtitleView.setCues(emptyList())
+        } else {
+            val media3Cues = matchingCues.map { item ->
+                Cue.Builder()
+                    .setText(item.text)
+                    .build()
+            }
+            subtitleView.setCues(media3Cues)
+        }
+    }
+
+    private fun findMatchingCuesAtTime(
+        cues: List<SubtitleCueItem>,
+        subTimeMs: Long
+    ): List<SubtitleCueItem> {
+        if (cues.isEmpty()) return emptyList()
+        // Binary search untuk mencari posisi awal kandidat secara cepat (O(log N))
+        var low = 0
+        var high = cues.size - 1
+        var firstPossible = 0
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            if (cues[mid].startMs <= subTimeMs) {
+                firstPossible = mid
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        // Mundur sedikit untuk menangkap cue dengan durasi panjang yang mulai lebih awal
+        val scanStart = (firstPossible - 12).coerceAtLeast(0)
+        val result = mutableListOf<SubtitleCueItem>()
+        for (i in scanStart until cues.size) {
+            val c = cues[i]
+            if (c.startMs > subTimeMs) break
+            if (subTimeMs in c.startMs..c.endMs) {
+                result.add(c)
+            }
+        }
+        return result
+    }
+
+    // ============================================================
+    // Subtitle Sync Panel (Left side, compact + progress bar)
     // ============================================================
     private fun hasLoadedSubtitle(): Boolean {
         if (subtitleDisabledByUser) return false
@@ -453,6 +747,8 @@ class MainActivity : AppCompatActivity() {
     private fun openSubtitleSyncPanel() {
         if (isScreenLocked) return
         closePlaylistDrawer()
+        initialSubtitleOffsetBeforeSync = subtitleOffsetMs
+        lastManualCueScrollElapsedMs = 0L
         isSubtitleSyncPanelOpen = true
         binding.subtitleSyncPanel.visibility = View.VISIBLE
         binding.btnDrawerHandle.visibility = View.GONE
@@ -466,57 +762,124 @@ class MainActivity : AppCompatActivity() {
                 activeSubtitleCues = externalSubtitleCues.toList()
                 rebuildSubtitleCueList(activeSubtitleCues)
             } else {
-                loadExternalSubtitleCuesIfNeeded(externalSubtitleUri!!)
+                loadExternalSubtitleCues(externalSubtitleUri!!, openAfterLoad = false)
             }
         } else {
             activeSubtitleCues = embeddedSubtitleCues.toList()
             rebuildSubtitleCueList(activeSubtitleCues)
         }
 
-        hudHandler.removeCallbacks(syncHighlightRunnable)
-        hudHandler.post(syncHighlightRunnable)
+        scheduleSubtitleRenderLoop()
     }
 
-    private fun closeSubtitleSyncPanel() {
+    private fun closeSubtitleSyncPanel(revertChanges: Boolean) {
         if (!isSubtitleSyncPanelOpen) return
+        if (revertChanges && subtitleOffsetMs != initialSubtitleOffsetBeforeSync) {
+            setSubtitleOffsetInternal(initialSubtitleOffsetBeforeSync, applyEmbeddedNow = true)
+            showGestureHud("Dibatalkan (${formatOffsetShort(subtitleOffsetMs)})")
+        }
         isSubtitleSyncPanelOpen = false
+        isSyncSliding = false
         binding.subtitleSyncPanel.visibility = View.GONE
-        hudHandler.removeCallbacks(syncHighlightRunnable)
         binding.btnDrawerHandle.visibility =
             if (loadedChannels.size > 1 && !isScreenLocked && !isPlaylistDrawerOpen) View.VISIBLE else View.GONE
+        scheduleSubtitleRenderLoop()
     }
 
-    private fun loadExternalSubtitleCuesIfNeeded(uri: Uri) {
+    private fun loadExternalSubtitleCues(uri: Uri, openAfterLoad: Boolean) {
         val generation = ++subtitleLoadGeneration
-        activeSubtitleCues = emptyList()
-        rebuildSubtitleCueList(emptyList(), placeholder = "Loading subtitle lines...")
+        if (isSubtitleSyncPanelOpen) {
+            activeSubtitleCues = emptyList()
+            rebuildSubtitleCueList(emptyList(), placeholder = "Memuat baris subtitel...")
+        }
         thread(name = "SubtitleLoader-$generation") {
             try {
                 val raw = readTextFromUri(uri)
-                val parsed = parseSrtOrVtt(raw)
+                val parsed = parseAnySubtitle(raw)
                 if (isFinishing || isDestroyed || generation != subtitleLoadGeneration) return@thread
                 runOnUiThread {
                     if (isFinishing || isDestroyed || generation != subtitleLoadGeneration) return@runOnUiThread
                     externalSubtitleCues.clear()
                     externalSubtitleCues.addAll(parsed)
-                    if (isSubtitleSyncPanelOpen && externalSubtitleUri == uri) {
+                    lastRenderedExternalCueKey = ""
+                    if (parsed.isEmpty()) {
+                        Toast.makeText(
+                            this,
+                            "Format subtitle kosong atau tidak dikenali",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        renderExternalSubtitlesAtCurrentPosition(force = true)
+                        scheduleSubtitleRenderLoop()
+                        showGestureHud("Sub ON (${parsed.size} baris) • Buka Subtitle > Sync")
+                    }
+                    if (openAfterLoad && !isSubtitleSyncPanelOpen && parsed.isNotEmpty()) {
+                        openSubtitleSyncPanel()
+                    } else if (isSubtitleSyncPanelOpen && externalSubtitleUri == uri) {
                         activeSubtitleCues = externalSubtitleCues.toList()
                         rebuildSubtitleCueList(activeSubtitleCues)
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 if (isFinishing || isDestroyed || generation != subtitleLoadGeneration) return@thread
                 runOnUiThread {
                     if (isFinishing || isDestroyed || generation != subtitleLoadGeneration) return@runOnUiThread
+                    Toast.makeText(
+                        this,
+                        "Gagal memuat subtitle: ${e.message ?: "Error"}",
+                        Toast.LENGTH_SHORT
+                    ).show()
                     if (isSubtitleSyncPanelOpen) {
                         rebuildSubtitleCueList(
                             emptyList(),
-                            placeholder = "Failed to load subtitle lines"
+                            placeholder = "Gagal memuat baris subtitel"
                         )
                     }
                 }
             }
         }
+    }
+
+    // ============================================================
+    // Multi-Format Subtitle Parser (.srt, .vtt, .ass, .ssa, .ttml, .dfxp, .xml, .sub, .sbv, .lrc)
+    // ============================================================
+    private fun parseAnySubtitle(rawInput: String): List<SubtitleCueItem> {
+        val raw = rawInput.removePrefix("\uFEFF").trim()
+        if (raw.isEmpty()) return emptyList()
+
+        val head = raw.take(1500).lowercase(Locale.US)
+        val parsed = when {
+            head.contains("[script info]") || head.contains("[events]") ||
+                Regex("""(?m)^dialogue\s*:""", RegexOption.IGNORE_CASE).containsMatchIn(head) -> {
+                parseAssOrSsa(raw)
+            }
+
+            head.contains("<tt") || head.contains("<tt:") ||
+                Regex("""<p\b[^>]*\bbegin\s*=""", RegexOption.IGNORE_CASE).containsMatchIn(head) -> {
+                parseTtmlXml(raw)
+            }
+
+            Regex("""(?m)^\{\d+\}\{\d+\}""").containsMatchIn(head) -> {
+                parseMicroDvdSub(raw)
+            }
+
+            Regex("""(?m)^\[\d{1,2}:\d{2}[.:]\d{2,3}\]""").containsMatchIn(head) -> {
+                parseLrc(raw)
+            }
+
+            Regex("""(?m)^(?:\d{1,2}:)?\d{1,2}:\d{2}[.,]\d{1,3}\s*,\s*(?:\d{1,2}:)?\d{1,2}:\d{2}[.,]\d{1,3}\s*$""")
+                .containsMatchIn(head) -> {
+                parseSbvOrSubViewer(raw)
+            }
+
+            else -> {
+                parseSrtOrVtt(raw)
+            }
+        }
+
+        return parsed
+            .filter { it.text.isNotBlank() }
+            .sortedBy { it.startMs }
     }
 
     private fun parseSrtOrVtt(rawText: String): List<SubtitleCueItem> {
@@ -536,15 +899,243 @@ class MainActivity : AppCompatActivity() {
             val startMs = parseTimeParts(g[1], g[2], g[3], g[4])
             val endMs = parseTimeParts(g[5], g[6], g[7], g[8])
             val textLines = lines.drop(timeLineIdx + 1).filter { it.isNotBlank() }
-            val text = textLines.joinToString("\n")
-                .replace(Regex("<[^>]+>"), "")
-                .trim()
+            val text = cleanSubtitleText(textLines.joinToString("\n"))
             if (text.isNotEmpty()) {
                 cues.add(SubtitleCueItem(startMs, endMs.coerceAtLeast(startMs + 500L), text))
             }
         }
-        cues.sortBy { it.startMs }
         return cues
+    }
+
+    private fun parseAssOrSsa(rawText: String): List<SubtitleCueItem> {
+        val cues = mutableListOf<SubtitleCueItem>()
+        val lines = rawText.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+        var startIdx = 1
+        var endIdx = 2
+        var textIdx = 9
+
+        for (line in lines) {
+            val trimmed = line.trim()
+            if (trimmed.startsWith("Format:", ignoreCase = true)) {
+                val cols = trimmed.substringAfter(":").split(",").map { it.trim().lowercase(Locale.US) }
+                val s = cols.indexOf("start")
+                val e = cols.indexOf("end")
+                val t = cols.indexOf("text")
+                if (s >= 0 && e >= 0 && t >= 0) {
+                    startIdx = s
+                    endIdx = e
+                    textIdx = t
+                }
+            } else if (trimmed.startsWith("Dialogue:", ignoreCase = true)) {
+                val payload = trimmed.substringAfter(":").trimStart()
+                val parts = payload.split(",", limit = textIdx + 1)
+                if (parts.size > textIdx) {
+                    val startMs = parseAssTimestamp(parts[startIdx].trim())
+                    val endMs = parseAssTimestamp(parts[endIdx].trim())
+                    val rawDialogue = parts[textIdx]
+                    // Abaikan vektor gambar ASS ({\p1}...{\p0})
+                    if (rawDialogue.contains(Regex("""\{\\p[1-9]\d*\}"""))) continue
+                    val cleaned = rawDialogue
+                        .replace(Regex("""\{[^}]*\}"""), "")
+                        .replace("\\N", "\n")
+                        .replace("\\n", "\n")
+                        .replace("\\h", " ")
+                        .trim()
+                    val text = cleanSubtitleText(cleaned)
+                    if (startMs >= 0L && text.isNotEmpty()) {
+                        cues.add(SubtitleCueItem(startMs, endMs.coerceAtLeast(startMs + 500L), text))
+                    }
+                }
+            }
+        }
+        return cues
+    }
+
+    private fun parseAssTimestamp(ts: String): Long {
+        val m = Regex("""(\d+):(\d{1,2}):(\d{1,2})[.,](\d{1,3})""").find(ts) ?: return -1L
+        val h = m.groupValues[1].toLongOrNull() ?: 0L
+        val min = m.groupValues[2].toLongOrNull() ?: 0L
+        val sec = m.groupValues[3].toLongOrNull() ?: 0L
+        val frac = m.groupValues[4]
+        val ms = when (frac.length) {
+            1 -> (frac.toLongOrNull() ?: 0L) * 100L
+            2 -> (frac.toLongOrNull() ?: 0L) * 10L
+            else -> frac.take(3).toLongOrNull() ?: 0L
+        }
+        return h * 3600_000L + min * 60_000L + sec * 1000L + ms
+    }
+
+    private fun parseTtmlXml(rawText: String): List<SubtitleCueItem> {
+        val cues = mutableListOf<SubtitleCueItem>()
+        val tickRateMatch = Regex("""tickRate\s*=\s*["'](\d+)["']""").find(rawText)
+        val tickRate = tickRateMatch?.groupValues?.get(1)?.toLongOrNull()?.takeIf { it > 0L } ?: 10_000_000L
+
+        val pRegex = Regex("""<p\b([^>]*)>(.*?)</p>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        val beginRegex = Regex("""\bbegin\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        val endRegex = Regex("""\bend\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        val durRegex = Regex("""\bdur\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+
+        for (match in pRegex.findAll(rawText)) {
+            val attrs = match.groupValues[1]
+            val inner = match.groupValues[2]
+            val beginStr = beginRegex.find(attrs)?.groupValues?.get(1) ?: continue
+            val startMs = parseTtmlTime(beginStr, tickRate)
+            if (startMs < 0L) continue
+
+            val endStr = endRegex.find(attrs)?.groupValues?.get(1)
+            val durStr = durRegex.find(attrs)?.groupValues?.get(1)
+            val endMs = when {
+                endStr != null -> parseTtmlTime(endStr, tickRate)
+                durStr != null -> startMs + parseTtmlTime(durStr, tickRate).coerceAtLeast(500L)
+                else -> startMs + 2500L
+            }
+
+            val withNewlines = inner.replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
+            val text = cleanSubtitleText(withNewlines)
+            if (text.isNotEmpty()) {
+                cues.add(SubtitleCueItem(startMs, endMs.coerceAtLeast(startMs + 500L), text))
+            }
+        }
+        return cues
+    }
+
+    private fun parseTtmlTime(raw: String, tickRate: Long): Long {
+        val v = raw.trim()
+        if (v.endsWith("t", ignoreCase = true)) {
+            val ticks = v.dropLast(1).toLongOrNull() ?: return -1L
+            return (ticks * 1000L) / tickRate
+        }
+        if (v.endsWith("ms", ignoreCase = true)) {
+            return v.dropLast(2).toDoubleOrNull()?.roundToLong() ?: -1L
+        }
+        if (v.endsWith("s", ignoreCase = true)) {
+            return ((v.dropLast(1).toDoubleOrNull() ?: return -1L) * 1000.0).roundToLong()
+        }
+        if (v.endsWith("m", ignoreCase = true)) {
+            return ((v.dropLast(1).toDoubleOrNull() ?: return -1L) * 60_000.0).roundToLong()
+        }
+        if (v.endsWith("h", ignoreCase = true)) {
+            return ((v.dropLast(1).toDoubleOrNull() ?: return -1L) * 3600_000.0).roundToLong()
+        }
+        val clock = Regex("""(?:(\d+):)?(\d{1,2}):(\d{1,2})(?:[.,:](\d{1,3}))?""").find(v) ?: return -1L
+        val h = clock.groupValues[1].toLongOrNull() ?: 0L
+        val m = clock.groupValues[2].toLongOrNull() ?: 0L
+        val s = clock.groupValues[3].toLongOrNull() ?: 0L
+        val frac = clock.groupValues[4]
+        val ms = when (frac.length) {
+            0 -> 0L
+            1 -> (frac.toLongOrNull() ?: 0L) * 100L
+            2 -> (frac.toLongOrNull() ?: 0L) * 10L
+            else -> frac.take(3).toLongOrNull() ?: 0L
+        }
+        return h * 3600_000L + m * 60_000L + s * 1000L + ms
+    }
+
+    private fun parseMicroDvdSub(rawText: String): List<SubtitleCueItem> {
+        val cues = mutableListOf<SubtitleCueItem>()
+        val lines = rawText.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+        var fps = 23.976
+        val lineRegex = Regex("""^\{(\d+)\}\{(\d+)\}(.*)$""")
+
+        for (line in lines) {
+            val m = lineRegex.find(line.trim()) ?: continue
+            val startFrame = m.groupValues[1].toLongOrNull() ?: continue
+            val endFrame = m.groupValues[2].toLongOrNull() ?: continue
+            val content = m.groupValues[3].trim()
+            if ((startFrame <= 1L && endFrame <= 1L) && content.toDoubleOrNull() != null) {
+                val detectedFps = content.toDoubleOrNull()
+                if (detectedFps != null && detectedFps in 10.0..120.0) {
+                    fps = detectedFps
+                }
+                continue
+            }
+            val startMs = ((startFrame * 1000.0) / fps).roundToLong()
+            val endMs = ((endFrame * 1000.0) / fps).roundToLong()
+            val cleaned = content
+                .replace(Regex("""\{[^}]*\}"""), "")
+                .replace("|", "\n")
+            val text = cleanSubtitleText(cleaned)
+            if (text.isNotEmpty()) {
+                cues.add(SubtitleCueItem(startMs, endMs.coerceAtLeast(startMs + 500L), text))
+            }
+        }
+        return cues
+    }
+
+    private fun parseSbvOrSubViewer(rawText: String): List<SubtitleCueItem> {
+        val cues = mutableListOf<SubtitleCueItem>()
+        val normalized = rawText.replace("\r\n", "\n").replace('\r', '\n')
+        val blocks = normalized.split(Regex("\\n\\s*\\n"))
+        val timeRegex = Regex(
+            """^(?:(\d{1,2}):)?(\d{1,2}):(\d{1,2})[.,](\d{1,3})\s*,\s*(?:(\d{1,2}):)?(\d{1,2}):(\d{1,2})[.,](\d{1,3})\s*$"""
+        )
+        for (block in blocks) {
+            val lines = block.trim().split('\n')
+            if (lines.isEmpty()) continue
+            val timeLineIdx = lines.indexOfFirst { timeRegex.matches(it.trim()) }
+            if (timeLineIdx == -1) continue
+            val m = timeRegex.find(lines[timeLineIdx].trim()) ?: continue
+            val g = m.groupValues
+            val startMs = parseTimeParts(g[1], g[2], g[3], g[4])
+            val endMs = parseTimeParts(g[5], g[6], g[7], g[8])
+            val joined = lines.drop(timeLineIdx + 1)
+                .filter { it.isNotBlank() }
+                .joinToString("\n")
+                .replace("[br]", "\n", ignoreCase = true)
+            val text = cleanSubtitleText(joined)
+            if (text.isNotEmpty()) {
+                cues.add(SubtitleCueItem(startMs, endMs.coerceAtLeast(startMs + 500L), text))
+            }
+        }
+        return cues
+    }
+
+    private fun parseLrc(rawText: String): List<SubtitleCueItem> {
+        val lines = rawText.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+        var lrcOffsetMs = 0L
+        val entries = mutableListOf<Pair<Long, String>>()
+        val tagRegex = Regex("""\[(\d{1,2}):(\d{2})[.:](\d{2,3})\]""")
+
+        for (line in lines) {
+            val trimmed = line.trim()
+            if (trimmed.startsWith("[offset:", ignoreCase = true) && trimmed.endsWith("]")) {
+                lrcOffsetMs = trimmed.substring(8, trimmed.length - 1).trim().toLongOrNull() ?: 0L
+                continue
+            }
+            val matches = tagRegex.findAll(trimmed).toList()
+            if (matches.isEmpty()) continue
+            val textPart = cleanSubtitleText(trimmed.replace(tagRegex, "").trim())
+            if (textPart.isEmpty()) continue
+            for (m in matches) {
+                val min = m.groupValues[1].toLongOrNull() ?: 0L
+                val sec = m.groupValues[2].toLongOrNull() ?: 0L
+                val frac = m.groupValues[3]
+                val ms = if (frac.length == 2) (frac.toLongOrNull() ?: 0L) * 10L else (frac.toLongOrNull() ?: 0L)
+                val ts = (min * 60_000L + sec * 1000L + ms + lrcOffsetMs).coerceAtLeast(0L)
+                entries.add(ts to textPart)
+            }
+        }
+        entries.sortBy { it.first }
+        val cues = mutableListOf<SubtitleCueItem>()
+        for (i in entries.indices) {
+            val (start, txt) = entries[i]
+            val nextStart = entries.getOrNull(i + 1)?.first
+            val end = if (nextStart != null && nextStart > start) {
+                nextStart.coerceAtMost(start + 8000L)
+            } else {
+                start + 4000L
+            }
+            cues.add(SubtitleCueItem(start, end.coerceAtLeast(start + 500L), txt))
+        }
+        return cues
+    }
+
+    private fun cleanSubtitleText(raw: String): String {
+        val withoutTags = raw.replace(Regex("<[^>]+>"), "")
+        return HtmlCompat.fromHtml(
+            withoutTags.replace("\n", "<br/>"),
+            HtmlCompat.FROM_HTML_MODE_LEGACY
+        ).toString().trim()
     }
 
     private fun parseTimeParts(h: String, m: String, s: String, msStr: String): Long {
@@ -559,18 +1150,21 @@ class MainActivity : AppCompatActivity() {
         return hours * 3600_000L + mins * 60_000L + secs * 1000L + ms
     }
 
+    // ============================================================
+    // Sync Cue List Builder & Active Cue Progress Bar (Gambar 1)
+    // ============================================================
     private fun rebuildSubtitleCueList(
         cues: List<SubtitleCueItem>,
         placeholder: String? = null
     ) {
         val container = binding.subtitleCueListContainer
         container.removeAllViews()
-        cueRowEntries.clear()
+        cueRowHolders.clear()
         lastHighlightedCueStartMs = null
 
         if (cues.isEmpty()) {
             val tv = TextView(this).apply {
-                text = placeholder ?: "No subtitle lines available.\nPlay a scene with subtitle or load external .srt/.vtt"
+                text = placeholder ?: "Belum ada baris subtitel.\nPutar adegan bersubtitel atau muat file/URL subtitel"
                 textSize = 11.5f
                 setTextColor(0xFF888888.toInt())
                 gravity = Gravity.CENTER
@@ -582,9 +1176,8 @@ class MainActivity : AppCompatActivity() {
 
         cues.forEach { cue ->
             val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.TOP
-                setPadding(dp(6), dp(5), dp(6), dp(5))
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(7), dp(6), dp(7), dp(6))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
@@ -593,6 +1186,11 @@ class MainActivity : AppCompatActivity() {
                 }
                 isClickable = true
                 isFocusable = true
+            }
+
+            val topLine = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.TOP
             }
 
             val tvTime = TextView(this).apply {
@@ -605,91 +1203,186 @@ class MainActivity : AppCompatActivity() {
             val tvText = TextView(this).apply {
                 text = cue.text
                 textSize = 12f
-                setTextColor(0xFFEEEEEE.toInt())
+                setTextColor(0xFFBBBBBB.toInt())
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
-            row.addView(tvTime)
-            row.addView(tvText)
+            topLine.addView(tvTime)
+            topLine.addView(tvText)
+            row.addView(topLine)
+
+            // Progress bar horizontal di bawah teks aktif (seperti di CloudStream / Gambar 1)
+            val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = 1000
+                progress = 0
+                visibility = View.GONE
+                progressDrawable = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    setColor(0x33FFFFFF)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(3)
+                ).apply {
+                    topMargin = dp(4)
+                }
+            }
+            // Styling bar putih terang di atas track abu-abu
+            val bgClip = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(2).toFloat()
+                setColor(0x38FFFFFF)
+            }
+            val fgClip = android.graphics.drawable.ClipDrawable(
+                GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(2).toFloat()
+                    setColor(Color.WHITE)
+                },
+                Gravity.START,
+                android.graphics.drawable.ClipDrawable.HORIZONTAL
+            )
+            progressBar.progressDrawable = android.graphics.drawable.LayerDrawable(arrayOf(bgClip, fgClip)).apply {
+                setId(0, android.R.id.background)
+                setId(1, android.R.id.progress)
+            }
+            row.addView(progressBar)
 
             row.setOnClickListener {
-                val posMs = player?.currentPosition ?: 0L
+                val posMs = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
                 val desiredOffset = (posMs - cue.startMs)
                     .coerceIn(MIN_SUBTITLE_OFFSET_MS, MAX_SUBTITLE_OFFSET_MS)
                 selectedSyncCueStartMs = cue.startMs
-                setSubtitleOffsetInternal(desiredOffset, applyNow = true)
+                lastManualCueScrollElapsedMs = 0L
+                setSubtitleOffsetInternal(desiredOffset, applyEmbeddedNow = true)
                 showGestureHud(
-                    "Synced to ${formatCueTime(cue.startMs)} • ${formatOffsetShort(desiredOffset)}"
+                    "Synced → ${formatCueTime(cue.startMs)} (${formatOffsetShort(desiredOffset)})"
                 )
             }
 
             container.addView(row)
-            cueRowEntries.add(row to cue)
+            cueRowHolders.add(CueRowHolder(row, tvTime, tvText, progressBar, cue))
         }
-        updateCueRowHighlights()
+        updateCueRowHighlights(forceScroll = true)
     }
 
-    private fun updateCueRowHighlights() {
-        val posMs = player?.currentPosition ?: 0L
-        var activeStart: Long? = null
-        for ((_, cue) in cueRowEntries) {
-            val effStart = cue.startMs + subtitleOffsetMs
-            val effEnd = cue.endMs + subtitleOffsetMs
-            if (posMs in effStart..effEnd) {
-                activeStart = cue.startMs
+    private fun updateCueRowHighlights(forceScroll: Boolean = false) {
+        val posMs = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        val targetSubTimeMs = posMs - subtitleOffsetMs
+
+        var activeHolder: CueRowHolder? = null
+        for (holder in cueRowHolders) {
+            if (targetSubTimeMs in holder.cue.startMs..holder.cue.endMs) {
+                activeHolder = holder
                 break
             }
         }
-        if (activeStart == lastHighlightedCueStartMs) return
+
+        // Perbarui progress bar cue yang sedang aktif setiap tick (30fps)
+        if (activeHolder != null) {
+            val dur = (activeHolder.cue.endMs - activeHolder.cue.startMs).coerceAtLeast(1L)
+            val ratio = ((targetSubTimeMs - activeHolder.cue.startMs).toFloat() / dur.toFloat())
+                .coerceIn(0f, 1f)
+            activeHolder.progressBar.progress = (ratio * 1000f).roundToInt()
+        }
+
+        val activeStart = activeHolder?.cue?.startMs
+        if (!forceScroll && activeStart == lastHighlightedCueStartMs) return
         lastHighlightedCueStartMs = activeStart
 
-        for ((row, cue) in cueRowEntries) {
-            val isActive = cue.startMs == activeStart
-            val isSelected = cue.startMs == selectedSyncCueStartMs
-            row.background = createSelectableRowBg(isActive || isSelected)
-            val textView = row.getChildAt(1) as? TextView
-            val timeView = row.getChildAt(0) as? TextView
-            if (isActive) {
-                textView?.setTextColor(Color.WHITE)
-                textView?.setTypeface(typeface, Typeface.BOLD)
-                timeView?.setTextColor(0xFFFFD54F.toInt())
-            } else {
-                textView?.setTextColor(0xFFEEEEEE.toInt())
-                textView?.setTypeface(typeface, Typeface.NORMAL)
-                timeView?.setTextColor(0xFF8AB4F8.toInt())
+        for (holder in cueRowHolders) {
+            val isActive = holder.cue.startMs == activeStart
+            val isPassed = holder.cue.endMs < targetSubTimeMs
+            val isSelected = holder.cue.startMs == selectedSyncCueStartMs
+
+            holder.row.background = createSelectableRowBg(isActive || isSelected)
+            holder.progressBar.visibility = if (isActive) View.VISIBLE else View.GONE
+
+            when {
+                isActive -> {
+                    holder.tvText.setTextColor(Color.WHITE)
+                    holder.tvText.setTypeface(typeface, Typeface.BOLD)
+                    holder.tvTime.setTextColor(0xFFFFD54F.toInt())
+                }
+
+                isPassed -> {
+                    holder.tvText.setTextColor(0xFFE0E0E0.toInt())
+                    holder.tvText.setTypeface(typeface, Typeface.NORMAL)
+                    holder.tvTime.setTextColor(0xFF8AB4F8.toInt())
+                }
+
+                else -> {
+                    holder.tvText.setTextColor(0xFF8E8E8E.toInt())
+                    holder.tvText.setTypeface(typeface, Typeface.NORMAL)
+                    holder.tvTime.setTextColor(0xFF6B8BB8.toInt())
+                }
+            }
+        }
+
+        // Auto-scroll agar baris aktif berada di tengah panel (jika pengguna tidak sedang scroll manual)
+        val scrollView = binding.subtitleCueListContainer.parent as? ScrollView
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (activeHolder != null && scrollView != null &&
+            (forceScroll || nowElapsed - lastManualCueScrollElapsedMs > 2500L)
+        ) {
+            scrollView.post {
+                val targetY = (activeHolder.row.top - (scrollView.height / 2) + (activeHolder.row.height / 2))
+                    .coerceAtLeast(0)
+                scrollView.smoothScrollTo(0, targetY)
             }
         }
     }
 
     private fun updateSubtitleSyncOffsetUi() {
-        val progress = ((subtitleOffsetMs - MIN_SUBTITLE_OFFSET_MS) / SUBTITLE_OFFSET_STEP_MS)
+        val clampedForBar = subtitleOffsetMs.coerceIn(-SEEKBAR_RANGE_MS, SEEKBAR_RANGE_MS)
+        val progress = ((clampedForBar + SEEKBAR_RANGE_MS) / SUBTITLE_OFFSET_STEP_MS)
             .toInt()
             .coerceIn(0, SUBTITLE_SEEKBAR_MAX)
         if (binding.subtitleOffsetSeekBar.progress != progress) {
             binding.subtitleOffsetSeekBar.progress = progress
         }
-        binding.tvSubtitleSyncOffset.text = formatOffsetShort(subtitleOffsetMs)
+        binding.tvSubtitleSyncOffset.text = "${subtitleOffsetMs} ms"
+        tvSyncStatusDesc?.text = when {
+            subtitleOffsetMs > 0L ->
+                "Subtitel ditampilkan ${subtitleOffsetMs} ms lebih lambat • Geser ←/→ presisi 1 ms"
+            subtitleOffsetMs < 0L ->
+                "Subtitel ditampilkan ${abs(subtitleOffsetMs)} ms lebih cepat • Geser ←/→ presisi 1 ms"
+            else ->
+                "Sinkronisasi normal (0 ms) • Geser ←/→ pada video untuk presisi 1 ms"
+        }
     }
 
     private fun updateSyncPanelRuntimeState() {
-        val posMs = player?.currentPosition ?: 0L
-        binding.tvSubtitleSyncPos.text = "Video ${formatCueTime(posMs)}"
-        updateCueRowHighlights()
+        val posMs = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        binding.tvSubtitleSyncPos.text = "Video ${formatCueTimePrecise(posMs)}"
+        updateCueRowHighlights(forceScroll = false)
     }
 
-    private fun setSubtitleOffsetInternal(newOffsetMs: Long, applyNow: Boolean) {
+    private fun nudgeSubtitleOffset(deltaMs: Long, showHud: Boolean) {
+        val next = (subtitleOffsetMs + deltaMs).coerceIn(MIN_SUBTITLE_OFFSET_MS, MAX_SUBTITLE_OFFSET_MS)
+        setSubtitleOffsetInternal(next, applyEmbeddedNow = false)
+        if (showHud) {
+            showGestureHud("Subtitle ${formatOffsetShort(subtitleOffsetMs)}")
+        }
+    }
+
+    private fun setSubtitleOffsetInternal(newOffsetMs: Long, applyEmbeddedNow: Boolean) {
         subtitleOffsetMs = newOffsetMs.coerceIn(MIN_SUBTITLE_OFFSET_MS, MAX_SUBTITLE_OFFSET_MS)
         updateSubtitleSyncOffsetUi()
-        if (applyNow) {
-            applySubtitleOffsetPreservingPosition()
+
+        if (externalSubtitleUri != null && !subtitleDisabledByUser) {
+            renderExternalSubtitlesAtCurrentPosition(force = true)
+        } else if (applyEmbeddedNow) {
+            applyEmbeddedSubtitleOffsetPreservingPosition()
         }
-        updateCueRowHighlights()
+        updateCueRowHighlights(forceScroll = true)
     }
 
-    private fun applySubtitleOffsetPreservingPosition() {
+    private fun applyEmbeddedSubtitleOffsetPreservingPosition() {
         val exo = player ?: return
         val ch = currentChannel ?: return
+        if (externalSubtitleUri != null && !subtitleDisabledByUser) return
         val posMs = exo.currentPosition.coerceAtLeast(0L)
         val wasPlaying = exo.playWhenReady
         playChannel(
@@ -701,7 +1394,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun formatOffsetShort(ms: Long): String {
-        return String.format(Locale.US, "%+.2fs", ms / 1000.0)
+        val sign = if (ms > 0L) "+" else ""
+        return String.format(Locale.US, "%s%d ms (%+.3fs)", sign, ms, ms / 1000.0)
     }
 
     private fun formatCueTime(ms: Long): String {
@@ -713,12 +1407,21 @@ class MainActivity : AppCompatActivity() {
         return String.format(Locale.US, "%02d:%02d.%d", mins, secs, tenths)
     }
 
+    private fun formatCueTimePrecise(ms: Long): String {
+        val totalMs = ms.coerceAtLeast(0L)
+        val totalSec = totalMs / 1000L
+        val mins = totalSec / 60L
+        val secs = totalSec % 60L
+        val millis = totalMs % 1000L
+        return String.format(Locale.US, "%02d:%02d.%03d", mins, secs, millis)
+    }
+
     // ============================================================
     // Right-Side Playlist Drawer
     // ============================================================
     private fun openPlaylistDrawer() {
         if (loadedChannels.size <= 1) return
-        closeSubtitleSyncPanel()
+        closeSubtitleSyncPanel(revertChanges = false)
         isPlaylistDrawerOpen = true
         rebuildPlaylistDrawerItems()
         binding.playlistDrawer.visibility = View.VISIBLE
@@ -968,6 +1671,9 @@ class MainActivity : AppCompatActivity() {
 
         exo.seekTo(clamped)
         syncTimeBarImmediate(clamped)
+        if (externalSubtitleUri != null && !subtitleDisabledByUser) {
+            renderExternalSubtitlesAtCurrentPosition(force = true)
+        }
 
         if (showControllerAfter) {
             restorePlayerControllerTimeout()
@@ -1011,7 +1717,7 @@ class MainActivity : AppCompatActivity() {
         isScreenLocked = locked
         if (locked) {
             closePlaylistDrawer()
-            closeSubtitleSyncPanel()
+            closeSubtitleSyncPanel(revertChanges = false)
             resetLongPressState()
             binding.playerView.hideController()
             binding.playerView.useController = false
@@ -1035,7 +1741,7 @@ class MainActivity : AppCompatActivity() {
 
         pv.findViewById<ImageButton>(R.id.btnBack)?.setOnClickListener {
             when {
-                isSubtitleSyncPanelOpen -> closeSubtitleSyncPanel()
+                isSubtitleSyncPanelOpen -> closeSubtitleSyncPanel(revertChanges = true)
                 isPlaylistDrawerOpen -> closePlaylistDrawer()
                 else -> finish()
             }
@@ -1113,7 +1819,7 @@ class MainActivity : AppCompatActivity() {
 
         val gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onLongPress(e: MotionEvent) {
-                if (isScreenLocked) return
+                if (isScreenLocked || isSubtitleSyncPanelOpen) return
                 val exoPlayer = player ?: return
                 isFastForwarding2x = true
                 isScrubbingByLongPress = false
@@ -1149,7 +1855,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
-                if (isScreenLocked) return true
+                if (isScreenLocked || isSubtitleSyncPanelOpen) return true
                 suppressPlayerControllerDuringGesture()
                 val width = binding.playerView.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
                 val cur = player?.currentPosition ?: 0L
@@ -1169,6 +1875,20 @@ class MainActivity : AppCompatActivity() {
                         if (binding.btnUnlockScreen.visibility == View.VISIBLE) View.GONE else View.VISIBLE
                     return true
                 }
+                if (isSubtitleSyncPanelOpen) {
+                    // Tap tunggal saat Sync terbuka: toggle play/pause agar mudah mencocokkan suara & teks
+                    val exo = player
+                    if (exo != null) {
+                        if (exo.isPlaying) {
+                            exo.pause()
+                            showGestureHud("❚❚ Paused (Geser ←/→ untuk 1 ms)")
+                        } else {
+                            exo.play()
+                            showGestureHud("▶ Playing")
+                        }
+                    }
+                    return true
+                }
                 if (isFastForwarding2x || isScrubbingByLongPress || isSpeedAdjusting) {
                     suppressPlayerControllerDuringGesture()
                     return true
@@ -1184,13 +1904,64 @@ class MainActivity : AppCompatActivity() {
         })
 
         binding.playerView.setOnTouchListener { view, event ->
+            val density = resources.displayMetrics.density.takeIf { it > 0f } ?: 2f
+
+            // Mode Gesture Slide Kanan/Kiri Presisi 1 ms saat Panel Sync terbuka
+            if (isSubtitleSyncPanelOpen && !isScreenLocked) {
+                gestureDetector.onTouchEvent(event)
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        syncSlideStartX = event.x
+                        syncSlideStartOffsetMs = subtitleOffsetMs
+                        isSyncSliding = false
+                    }
+
+                    MotionEvent.ACTION_MOVE -> {
+                        val dxPx = event.x - syncSlideStartX
+                        val dxDp = dxPx / density
+                        if (!isSyncSliding && abs(dxDp) >= 1.0f) {
+                            isSyncSliding = true
+                        }
+                        if (isSyncSliding) {
+                            // 1 dp = 1 ms untuk gerakan presisi <= 60dp; akselerasi halus di atas 60dp
+                            val absDp = abs(dxDp)
+                            val deltaMs = if (absDp <= 60f) {
+                                dxDp.roundToLong()
+                            } else {
+                                val sign = if (dxDp >= 0f) 1L else -1L
+                                sign * (60L + ((absDp - 60f) * 4f).roundToLong())
+                            }
+                            val targetOffset = (syncSlideStartOffsetMs + deltaMs)
+                                .coerceIn(MIN_SUBTITLE_OFFSET_MS, MAX_SUBTITLE_OFFSET_MS)
+                            if (targetOffset != subtitleOffsetMs) {
+                                setSubtitleOffsetInternal(targetOffset, applyEmbeddedNow = false)
+                            }
+                            binding.tvGestureHud.text =
+                                "⇄ Sub Offset: ${formatOffsetShort(subtitleOffsetMs)}"
+                            binding.tvGestureHud.visibility = View.VISIBLE
+                            hudHandler.removeCallbacks(hideHudRunnable)
+                        }
+                    }
+
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        if (isSyncSliding) {
+                            isSyncSliding = false
+                            if (externalSubtitleUri == null && !subtitleDisabledByUser) {
+                                applyEmbeddedSubtitleOffsetPreservingPosition()
+                            }
+                            hudHandler.removeCallbacks(hideHudRunnable)
+                            hudHandler.postDelayed(hideHudRunnable, 1100L)
+                        }
+                    }
+                }
+                return@setOnTouchListener true
+            }
+
             gestureDetector.onTouchEvent(event)
 
             if (isScreenLocked) {
                 return@setOnTouchListener true
             }
-
-            val density = resources.displayMetrics.density.takeIf { it > 0f } ?: 2f
 
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -1430,7 +2201,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvGestureHud.text = text
         binding.tvGestureHud.visibility = View.VISIBLE
         hudHandler.removeCallbacks(hideHudRunnable)
-        hudHandler.postDelayed(hideHudRunnable, 900L)
+        hudHandler.postDelayed(hideHudRunnable, 1000L)
     }
 
     private fun showResizeModeDialog() {
@@ -1865,8 +2636,8 @@ class MainActivity : AppCompatActivity() {
 
         val items = listOf(
             "Embedded Subtitles",
-            "Local File (.srt / .vtt)",
-            "Online URL (.srt / .vtt)",
+            "Local File (.srt, .vtt, .ass, .ssa, .ttml, .sub, .sbv, .lrc)",
+            "Online URL (.srt, .vtt, .ass, .ssa, .ttml, .sub, .sbv, .lrc)",
             "Turn Off Subtitles"
         )
         val currentChecked = when {
@@ -1900,29 +2671,17 @@ class MainActivity : AppCompatActivity() {
                         2 -> showSubtitleUrlDialog()
                         3 -> {
                             subtitleDisabledByUser = true
-                            val hadExternal = externalSubtitleUri != null
                             externalSubtitleUri = null
                             externalSubtitleCues.clear()
+                            lastRenderedExternalCueKey = ""
                             subtitleOffsetMs = 0L
-                            closeSubtitleSyncPanel()
-                            val exo = player
-                            if (exo != null) {
+                            closeSubtitleSyncPanel(revertChanges = false)
+                            binding.playerView.subtitleView?.setCues(emptyList())
+                            player?.let { exo ->
                                 exo.trackSelectionParameters = exo.trackSelectionParameters
                                     .buildUpon()
                                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                                     .build()
-                                if (hadExternal) {
-                                    val posMs = exo.currentPosition.coerceAtLeast(0L)
-                                    val wasPlaying = exo.playWhenReady
-                                    currentChannel?.let {
-                                        playChannel(
-                                            it,
-                                            startPositionMs = posMs,
-                                            autoPlay = wasPlaying,
-                                            resetSpeed = false
-                                        )
-                                    }
-                                }
                             }
                             showGestureHud("Sub OFF")
                         }
@@ -1938,7 +2697,7 @@ class MainActivity : AppCompatActivity() {
             setDimAmount(0.25f)
             val baseW = binding.playerView.width.takeIf { it > 0 }
                 ?: resources.displayMetrics.widthPixels
-            val dialogW = minOf(dp(310), (baseW * 0.72f).toInt()).coerceAtLeast(dp(220))
+            val dialogW = minOf(dp(330), (baseW * 0.76f).toInt()).coerceAtLeast(dp(230))
             setLayout(dialogW, WindowManager.LayoutParams.WRAP_CONTENT)
         }
         dialog.show()
@@ -2019,9 +2778,11 @@ class MainActivity : AppCompatActivity() {
                 }
                 setOnClickListener {
                     val target = choices[index].second
-                    val hadExternal = externalSubtitleUri != null
                     externalSubtitleUri = null
                     externalSubtitleCues.clear()
+                    lastRenderedExternalCueKey = ""
+                    binding.playerView.subtitleView?.setCues(emptyList())
+
                     val builder = exoPlayer.trackSelectionParameters.buildUpon()
                     if (target == null) {
                         subtitleDisabledByUser = true
@@ -2033,21 +2794,9 @@ class MainActivity : AppCompatActivity() {
                         builder.setOverrideForType(
                             TrackSelectionOverride(group.mediaTrackGroup, listOf(target.second))
                         )
-                        showGestureHud("Embedded Sub ON • Open Subtitle > Sync")
+                        showGestureHud("Embedded Sub ON • Buka Subtitle > Sync")
                     }
                     exoPlayer.trackSelectionParameters = builder.build()
-                    if (hadExternal) {
-                        val posMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-                        val wasPlaying = exoPlayer.playWhenReady
-                        currentChannel?.let {
-                            playChannel(
-                                it,
-                                startPositionMs = posMs,
-                                autoPlay = wasPlaying,
-                                resetSpeed = false
-                            )
-                        }
-                    }
                     dialog.dismiss()
                 }
             }
@@ -2099,7 +2848,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(title)
 
         val input = EditText(this).apply {
-            hint = "https://.../subtitle.srt"
+            hint = "https://.../sub.srt / .vtt / .ass / .ttml"
             setTextColor(Color.WHITE)
             setHintTextColor(0xFF888888.toInt())
             textSize = 13f
@@ -2164,63 +2913,24 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun detectSubtitleMimeType(uri: Uri): String {
-        val candidates = mutableListOf(uri.toString().lowercase(Locale.US))
-        try {
-            contentResolver.getType(uri)?.let { candidates.add(it.lowercase(Locale.US)) }
-            if (uri.scheme.equals("content", ignoreCase = true)) {
-                contentResolver.query(
-                    uri,
-                    arrayOf(OpenableColumns.DISPLAY_NAME),
-                    null,
-                    null,
-                    null
-                )?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (idx >= 0) {
-                            cursor.getString(idx)?.let { candidates.add(it.lowercase(Locale.US)) }
-                        }
-                    }
-                }
-            }
-        } catch (_: Exception) {
-        }
-        return if (candidates.any { it.contains(".vtt") || it.contains("text/vtt") }) {
-            MimeTypes.TEXT_VTT
-        } else {
-            MimeTypes.APPLICATION_SUBRIP
-        }
-    }
-
     private fun applyExternalSubtitle(uri: Uri) {
         subtitleDisabledByUser = false
-        externalSubtitleMime = detectSubtitleMimeType(uri)
         externalSubtitleUri = uri
         externalSubtitleCues.clear()
+        lastRenderedExternalCueKey = ""
         subtitleOffsetMs = 0L
 
-        val exo = player
-        val ch = currentChannel
-        if (exo != null && ch != null) {
-            val posMs = exo.currentPosition.coerceAtLeast(0L)
-            val wasPlaying = exo.playWhenReady
+        // Matikan track text internal ExoPlayer agar subtitle eksternal dirender langsung tanpa reload video
+        player?.let { exo ->
             exo.trackSelectionParameters = exo.trackSelectionParameters
                 .buildUpon()
                 .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                 .build()
-            playChannel(
-                ch,
-                startPositionMs = posMs,
-                autoPlay = wasPlaying,
-                resetSpeed = false
-            )
         }
-        if (isSubtitleSyncPanelOpen) {
-            loadExternalSubtitleCuesIfNeeded(uri)
-        }
-        showGestureHud("Sub ON • Open Subtitle > Sync")
+        binding.playerView.subtitleView?.setCues(emptyList())
+        showGestureHud("Memuat subtitel...")
+        loadExternalSubtitleCues(uri, openAfterLoad = false)
     }
 
     private fun toggleFullscreen() {
@@ -2238,7 +2948,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun enterPipMode() {
         closePlaylistDrawer()
-        closeSubtitleSyncPanel()
+        closeSubtitleSyncPanel(revertChanges = false)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val params = PictureInPictureParams.Builder()
                 .setAspectRatio(Rational(16, 9))
@@ -2275,6 +2985,20 @@ class MainActivity : AppCompatActivity() {
             exoPlayer.addListener(object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     updatePlayPauseIcon(isPlaying)
+                    scheduleSubtitleRenderLoop()
+                }
+
+                override fun onPositionDiscontinuity(
+                    oldPosition: Player.PositionInfo,
+                    newPosition: Player.PositionInfo,
+                    reason: Int
+                ) {
+                    if (externalSubtitleUri != null && !subtitleDisabledByUser) {
+                        renderExternalSubtitlesAtCurrentPosition(force = true)
+                    }
+                    if (isSubtitleSyncPanelOpen) {
+                        updateSyncPanelRuntimeState()
+                    }
                 }
 
                 override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
@@ -2289,56 +3013,44 @@ class MainActivity : AppCompatActivity() {
                         binding.loadingSpinner.visibility = if (isBuffering) View.VISIBLE else View.GONE
                         setCenterControlsVisible(!isBuffering)
                     }
+                    if (playbackState == Player.STATE_READY &&
+                        externalSubtitleUri != null && !subtitleDisabledByUser
+                    ) {
+                        renderExternalSubtitlesAtCurrentPosition(force = true)
+                    }
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
                     Log.e(TAG, "Playback error: ${error.errorCodeName}", error)
-                    if (externalSubtitleUri != null && !subtitleDisabledByUser) {
-                        val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                        externalSubtitleUri = null
-                        externalSubtitleCues.clear()
-                        subtitleOffsetMs = 0L
-                        closeSubtitleSyncPanel()
-                        val causeMsg = error.cause?.message?.take(45) ?: error.errorCodeName
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Subtitle gagal dimuat ($causeMsg), melanjutkan video",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        currentChannel?.let {
-                            playChannel(
-                                it,
-                                startPositionMs = resumePos,
-                                autoPlay = true,
-                                resetSpeed = false
-                            )
-                        }
-                    } else {
-                        binding.loadingSpinner.visibility = View.GONE
-                        setCenterControlsVisible(true)
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Playback error: ${error.errorCodeName}",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
+                    binding.loadingSpinner.visibility = View.GONE
+                    setCenterControlsVisible(true)
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Playback error: ${error.errorCodeName}",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
 
                 override fun onCues(cueGroup: CueGroup) {
-                    if (externalSubtitleUri != null && !subtitleDisabledByUser) return
+                    if (externalSubtitleUri != null && !subtitleDisabledByUser) {
+                        // Pastikan PlayerView tidak menghapus cue eksternal yang sedang aktif
+                        renderExternalSubtitlesAtCurrentPosition(force = true)
+                        return
+                    }
                     val posMs = (cueGroup.presentationTimeUs / 1000L).coerceAtLeast(0L)
+                    val rawStartMs = (posMs - subtitleOffsetMs).coerceAtLeast(0L)
                     var added = false
                     for (cue in cueGroup.cues) {
                         val text = cue.text?.toString()?.trim().orEmpty()
                         if (text.isNotEmpty()) {
                             val exists = embeddedSubtitleCues.any {
-                                it.startMs == posMs && it.text == text
+                                abs(it.startMs - rawStartMs) < 150L && it.text == text
                             }
                             if (!exists) {
                                 embeddedSubtitleCues.add(
                                     SubtitleCueItem(
-                                        startMs = posMs,
-                                        endMs = posMs + 3000L,
+                                        startMs = rawStartMs,
+                                        endMs = rawStartMs + 3000L,
                                         text = text
                                     )
                                 )
@@ -2524,6 +3236,7 @@ class MainActivity : AppCompatActivity() {
                 val conn = (URL(uri.toString()).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 15000
                     readTimeout = 15000
+                    instanceFollowRedirects = true
                     setRequestProperty("User-Agent", "Mozilla/5.0")
                 }
                 try {
@@ -2574,6 +3287,13 @@ class MainActivity : AppCompatActivity() {
                 .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
                 .build()
         }
+
+        // Jika subtitle eksternal aktif, biarkan track text ExoPlayer nonaktif agar dirender langsung
+        val hasExternalSub = externalSubtitleUri != null && !subtitleDisabledByUser
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, subtitleDisabledByUser || hasExternalSub)
+            .build()
 
         if (resetSpeed) {
             isSpeedLocked = false
@@ -2644,15 +3364,6 @@ class MainActivity : AppCompatActivity() {
         if (drmConfig != null) {
             mediaItemBuilder.setDrmConfiguration(drmConfig)
         }
-        if (!subtitleDisabledByUser && externalSubtitleUri != null) {
-            val subConfig = MediaItem.SubtitleConfiguration.Builder(externalSubtitleUri!!)
-                .setMimeType(externalSubtitleMime)
-                .setLanguage("und")
-                .setLabel("External Subtitle")
-                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-                .build()
-            mediaItemBuilder.setSubtitleConfigurations(listOf(subConfig))
-        }
 
         val mediaSourceFactory = DefaultMediaSourceFactory(this)
             .setDataSourceFactory(unifiedDataSourceFactory)
@@ -2670,7 +3381,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val baseSource = mediaSourceFactory.createMediaSource(mediaItemBuilder.build())
-        val sourceToPlay = if (subtitleOffsetMs != 0L) {
+        val sourceToPlay = if (!hasExternalSub && subtitleOffsetMs != 0L) {
             SubtitleOffsetMediaSource(baseSource, subtitleOffsetMs)
         } else {
             baseSource
@@ -2683,6 +3394,13 @@ class MainActivity : AppCompatActivity() {
         }
         exoPlayer.prepare()
         exoPlayer.playWhenReady = autoPlay
+
+        if (hasExternalSub && externalSubtitleCues.isEmpty()) {
+            loadExternalSubtitleCues(externalSubtitleUri!!, openAfterLoad = false)
+        } else if (hasExternalSub) {
+            renderExternalSubtitlesAtCurrentPosition(force = true)
+            scheduleSubtitleRenderLoop()
+        }
     }
 
     private fun releasePlayer() {
@@ -2693,7 +3411,7 @@ class MainActivity : AppCompatActivity() {
 }
 
 // ============================================================
-// MediaSource Wrapper: offset subtitle via SampleStream Format
+// MediaSource Wrapper: offset subtitle embedded via SampleStream
 // ============================================================
 private class SubtitleOffsetMediaSource(
     wrapped: MediaSource,
@@ -2813,13 +3531,19 @@ private class SubtitleOffsetSampleStream(
         readFlags: Int
     ): Int {
         val result = delegate.readData(formatHolder, sampleHolder, readFlags)
-        val fmt = formatHolder.format
-        if (fmt != null && offsetMs != 0L) {
-            val targetOffsetUs = -offsetMs * 1000L
-            if (fmt.subsampleOffsetUs != targetOffsetUs) {
-                formatHolder.format = fmt.buildUpon()
-                    .setSubsampleOffsetUs(targetOffsetUs)
-                    .build()
+        if (offsetMs != 0L) {
+            if (result == C.RESULT_FORMAT_READ) {
+                val fmt = formatHolder.format
+                if (fmt != null && fmt.subsampleOffsetUs != androidx.media3.common.Format.OFFSET_SAMPLE_RELATIVE) {
+                    val targetOffsetUs = -offsetMs * 1000L
+                    if (fmt.subsampleOffsetUs != targetOffsetUs) {
+                        formatHolder.format = fmt.buildUpon()
+                            .setSubsampleOffsetUs(targetOffsetUs)
+                            .build()
+                    }
+                }
+            } else if (result == C.RESULT_BUFFER_READ && !sampleHolder.isEndOfStream) {
+                sampleHolder.timeUs = (sampleHolder.timeUs + offsetMs * 1000L).coerceAtLeast(0L)
             }
         }
         return result
