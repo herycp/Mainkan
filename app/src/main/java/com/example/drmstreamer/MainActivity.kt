@@ -223,7 +223,7 @@ class MainActivity : AppCompatActivity() {
             speedometerView.visibility = View.GONE
             if (isSpeedLocked) {
                 tvSpeedLockedBadge.text =
-                    "⚡ ${String.format(Locale.US, "%.2fx", lockedPlaybackSpeed)} LOCKED • Swipe → to unlock"
+                    "â¡ ${String.format(Locale.US, "%.2fx", lockedPlaybackSpeed)} LOCKED â¢ Swipe â to unlock"
                 tvSpeedLockedBadge.visibility = View.VISIBLE
             } else {
                 tvSpeedLockedBadge.visibility = View.GONE
@@ -364,7 +364,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 10.5f
             setTextColor(0xFFB0BEC5.toInt())
             setPadding(dp(4), dp(2), dp(4), dp(4))
-            text = "Sinkronisasi normal (0 ms) • Geser kiri/kanan pada video untuk presisi 1 ms"
+            text = "Sinkronisasi normal (0 ms) â¢ Geser kiri/kanan pada video untuk presisi 1 ms"
         }
         tvSyncStatusDesc = statusDesc
         panelRoot.addView(statusDesc, (headerIdx + 1).coerceAtMost(panelRoot.childCount))
@@ -1108,7 +1108,7 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         renderExternalSubtitlesAtCurrentPosition(force = true)
                         scheduleSubtitleRenderLoop()
-                        showGestureHud("Sub ON (${parsed.size} baris) • Buka Subtitle > Sync")
+                        showGestureHud("Sub ON (${parsed.size} baris) â¢ Buka Subtitle > Sync")
                     }
                     if (openAfterLoad && !isSubtitleSyncPanelOpen && parsed.isNotEmpty()) {
                         openSubtitleSyncPanel()
@@ -1547,7 +1547,7 @@ class MainActivity : AppCompatActivity() {
                 lastManualCueScrollElapsedMs = 0L
                 setSubtitleOffsetInternal(desiredOffset, applyEmbeddedNow = true)
                 showGestureHud(
-                    "Synced → ${formatCueTime(cue.startMs)} (${formatOffsetShort(desiredOffset)})"
+                    "Synced â ${formatCueTime(cue.startMs)} (${formatOffsetShort(desiredOffset)})"
                 )
             }
 
@@ -1633,11 +1633,11 @@ class MainActivity : AppCompatActivity() {
         binding.tvSubtitleSyncOffset.text = "${subtitleOffsetMs} ms"
         tvSyncStatusDesc?.text = when {
             subtitleOffsetMs > 0L ->
-                "Subtitel ditampilkan ${subtitleOffsetMs} ms lebih lambat • Geser ←/→ presisi 1 ms"
+                "Subtitel ditampilkan ${subtitleOffsetMs} ms lebih lambat â¢ Geser â/â presisi 1 ms"
             subtitleOffsetMs < 0L ->
-                "Subtitel ditampilkan ${abs(subtitleOffsetMs)} ms lebih cepat • Geser ←/→ presisi 1 ms"
+                "Subtitel ditampilkan ${abs(subtitleOffsetMs)} ms lebih cepat â¢ Geser â/â presisi 1 ms"
             else ->
-                "Sinkronisasi normal (0 ms) • Geser ←/→ pada video untuk presisi 1 ms"
+                "Sinkronisasi normal (0 ms) â¢ Geser â/â pada video untuk presisi 1 ms"
         }
     }
 
@@ -1739,7 +1739,6 @@ class MainActivity : AppCompatActivity() {
 
         val currentIdx = loadedChannels.indexOf(currentChannel)
 
-        // Kumpulkan grup dengan mempertahankan urutan kemunculan di M3U
         data class IndexedChannel(val index: Int, val channel: M3uChannel, val group: String)
 
         val indexedAll = loadedChannels.mapIndexed { idx, ch ->
@@ -1750,7 +1749,6 @@ class MainActivity : AppCompatActivity() {
             groupedMap.getOrPut(item.group) { mutableListOf() }.add(item)
         }
 
-        // Validasi selectedPlaylistGroup jika playlist baru berubah
         if (selectedPlaylistGroup != null && !groupedMap.containsKey(selectedPlaylistGroup)) {
             selectedPlaylistGroup = null
         }
@@ -1761,12 +1759,11 @@ class MainActivity : AppCompatActivity() {
             groupedMap[selectedPlaylistGroup]?.size ?: 0
         }
         binding.tvDrawerCount.text = if (selectedPlaylistGroup == null) {
-            "${loadedChannels.size} ch • ${groupedMap.size} grup"
+            "${loadedChannels.size} ch â¢ ${groupedMap.size} grup"
         } else {
             "$visibleCount/${loadedChannels.size} ch"
         }
 
-        // Bar Chip Filter Grup Horizontal jika terdapat > 1 grup M3U
         if (groupedMap.size > 1) {
             val chipScroll = HorizontalScrollView(this).apply {
                 isHorizontalScrollBarEnabled = false
@@ -1871,7 +1868,7 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             val playIcon = TextView(this).apply {
-                text = "▶"
+                text = "â¶"
                 textSize = 16f
                 setTextColor(if (isSelected) Color.WHITE else 0xFFCCCCCC.toInt())
                 gravity = Gravity.CENTER
@@ -1912,10 +1909,10 @@ class MainActivity : AppCompatActivity() {
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
             }
-            val drmTag = ch.drmScheme?.takeIf { it.isNotBlank() }?.uppercase()?.let { " • $it" } ?: ""
+            val drmTag = ch.drmScheme?.takeIf { it.isNotBlank() }?.uppercase()?.let { " â¢ $it" } ?: ""
             val hostStr = runCatching { Uri.parse(ch.streamUrl).host }.getOrNull() ?: "Stream"
             val tvMeta = TextView(this).apply {
-                text = if (isSelected) "Sedang diputar • $groupStr$drmTag" else "$groupStr$drmTag"
+                text = if (isSelected) "Sedang diputar â¢ $groupStr$drmTag" else "$groupStr$drmTag"
                 textSize = 11f
                 setTextColor(if (isSelected) 0xFF8AB4F8.toInt() else 0xFF999999.toInt())
                 maxLines = 1
@@ -1979,7 +1976,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                val arrow = if (selectedPlaylistGroup != null) "▣" else if (isCollapsed) "▸" else "▾"
+                val arrow = if (selectedPlaylistGroup != null) "â£" else if (isCollapsed) "â¸" else "â¾"
                 val tvGroupTitle = TextView(this).apply {
                     text = "$arrow  $grpName"
                     textSize = 12f
@@ -2296,7 +2293,7 @@ class MainActivity : AppCompatActivity() {
                     setPlaybackSpeedInternal(2.0f)
                     speedometerView.setSpeed(2.0f, locked = false, adjusting = false, animate = false)
                     binding.tvGestureHud.text =
-                        "2x >>  |  Swipe ←/→ Seek • ↑/↓ Speed • ← Lock"
+                        "2x >>  |  Swipe â/â Seek â¢ â/â Speed â¢ â Lock"
                     binding.tvGestureHud.visibility = View.VISIBLE
                     hudHandler.removeCallbacks(hideHudRunnable)
                 }
@@ -2329,10 +2326,10 @@ class MainActivity : AppCompatActivity() {
                     if (exo != null) {
                         if (exo.isPlaying) {
                             exo.pause()
-                            showGestureHud("❚❚ Paused (Geser ←/→ untuk 1 ms)")
+                            showGestureHud("ââ Paused (Geser â/â untuk 1 ms)")
                         } else {
                             exo.play()
-                            showGestureHud("▶ Playing")
+                            showGestureHud("â¶ Playing")
                         }
                     }
                     return true
@@ -2383,7 +2380,7 @@ class MainActivity : AppCompatActivity() {
                                 setSubtitleOffsetInternal(targetOffset, applyEmbeddedNow = false)
                             }
                             binding.tvGestureHud.text =
-                                "⇄ Sub Offset: ${formatOffsetShort(subtitleOffsetMs)}"
+                                "â Sub Offset: ${formatOffsetShort(subtitleOffsetMs)}"
                             binding.tvGestureHud.visibility = View.VISIBLE
                             hudHandler.removeCallbacks(hideHudRunnable)
                         }
@@ -2604,7 +2601,7 @@ class MainActivity : AppCompatActivity() {
                         speedometerView.visibility = View.GONE
                         if (isSpeedLocked) {
                             tvSpeedLockedBadge.text =
-                                "⚡ ${String.format(Locale.US, "%.2fx", lockedPlaybackSpeed)} LOCKED • Swipe → to unlock"
+                                "â¡ ${String.format(Locale.US, "%.2fx", lockedPlaybackSpeed)} LOCKED â¢ Swipe â to unlock"
                             tvSpeedLockedBadge.visibility = View.VISIBLE
                         } else {
                             tvSpeedLockedBadge.visibility = View.GONE
@@ -2679,7 +2676,7 @@ class MainActivity : AppCompatActivity() {
                 val index = resizeModes.indexOf(label)
                 val selected = index == resizeModeIndex
                 val cell = TextView(this).apply {
-                    text = if (selected) "✓  $label" else label
+                    text = if (selected) "â  $label" else label
                     textSize = 13f
                     gravity = Gravity.CENTER
                     setTextColor(if (selected) Color.WHITE else 0xFFDDDDDD.toInt())
@@ -2784,7 +2781,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         val indicator = TextView(this).apply {
-            text = if (selected) "✓" else ""
+            text = if (selected) "â" else ""
             textSize = 13f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
@@ -2888,7 +2885,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val btnClose = TextView(this).apply {
-            text = "✕"
+            text = "â"
             textSize = 15f
             setTextColor(0xFFCCCCCC.toInt())
             setPadding(dp(10), dp(4), dp(4), dp(4))
@@ -2927,7 +2924,7 @@ class MainActivity : AppCompatActivity() {
 
             if (tracks.isEmpty()) {
                 val empty = TextView(this).apply {
-                    text = "—"
+                    text = "â"
                     textSize = 13f
                     setTextColor(0xFF777777.toInt())
                     setPadding(dp(8), dp(8), dp(8), dp(8))
@@ -3058,7 +3055,7 @@ class MainActivity : AppCompatActivity() {
         val hasSub = hasLoadedSubtitle()
         if (hasSub) {
             val syncRow = TextView(this).apply {
-                text = "⇄  Sync Subtitle / Delay (${formatOffsetShort(subtitleOffsetMs)})"
+                text = "â  Sync Subtitle / Delay (${formatOffsetShort(subtitleOffsetMs)})"
                 textSize = 13f
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(0xFFFFD54F.toInt())
@@ -3095,7 +3092,7 @@ class MainActivity : AppCompatActivity() {
         items.forEachIndexed { index, label ->
             val selected = index == currentChecked
             val row = TextView(this).apply {
-                text = if (selected) "✓  $label" else "      $label"
+                text = if (selected) "â  $label" else "      $label"
                 textSize = 13f
                 setTextColor(if (selected) Color.WHITE else 0xFFDDDDDD.toInt())
                 setTypeface(typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
@@ -3188,7 +3185,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val btnClose = TextView(this).apply {
-            text = "✕"
+            text = "â"
             textSize = 14f
             setTextColor(0xFFCCCCCC.toInt())
             setPadding(dp(8), dp(2), dp(2), dp(2))
@@ -3206,7 +3203,7 @@ class MainActivity : AppCompatActivity() {
         choices.forEachIndexed { index, (label, _) ->
             val selected = index == checkedIdx
             val row = TextView(this).apply {
-                text = if (selected) "✓  $label" else "      $label"
+                text = if (selected) "â  $label" else "      $label"
                 textSize = 13f
                 setTextColor(if (selected) Color.WHITE else 0xFFDDDDDD.toInt())
                 setTypeface(typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
@@ -3240,7 +3237,7 @@ class MainActivity : AppCompatActivity() {
                         builder.setOverrideForType(
                             TrackSelectionOverride(group.mediaTrackGroup, listOf(target.second))
                         )
-                        showGestureHud("Embedded Sub ON • Buka Subtitle > Sync")
+                        showGestureHud("Embedded Sub ON â¢ Buka Subtitle > Sync")
                     }
                     exoPlayer.trackSelectionParameters = builder.build()
                     dialog.dismiss()
@@ -3550,7 +3547,24 @@ class MainActivity : AppCompatActivity() {
     // ============================================================
     // Deteksi HLS (.m3u8) vs M3U Playlist
     // ============================================================
+    private fun isExplicitM3uPlaylistUri(uri: Uri): Boolean {
+        val cleanUrl = uri.toString().substringBefore('?').substringBefore('#').lowercase(Locale.US)
+        if (cleanUrl.endsWith(".m3u")) return true
+
+        val pathLower = uri.path?.lowercase(Locale.US).orEmpty()
+        if (pathLower.endsWith(".m3u")) return true
+
+        val displayName = if (uri.scheme.equals("content", ignoreCase = true)) {
+            queryContentDisplayName(uri)?.lowercase(Locale.US).orEmpty()
+        } else {
+            uri.lastPathSegment?.lowercase(Locale.US).orEmpty()
+        }
+        return displayName.endsWith(".m3u")
+    }
+
     private fun isHlsM3u8Uri(uri: Uri): Boolean {
+        if (isExplicitM3uPlaylistUri(uri)) return false
+
         val cleanUrl = uri.toString().substringBefore('?').substringBefore('#').lowercase(Locale.US)
         if (cleanUrl.endsWith(".m3u8")) return true
 
@@ -3561,26 +3575,18 @@ class MainActivity : AppCompatActivity() {
         if (segmentLower.endsWith(".m3u8")) return true
 
         if (uri.scheme.equals("content", ignoreCase = true)) {
-            val mime = runCatching { contentResolver.getType(uri)?.lowercase(Locale.US) }.getOrNull().orEmpty()
-            if (mime.contains("mpegurl") || mime.contains("m3u8")) return true
-
             val displayName = queryContentDisplayName(uri)?.lowercase(Locale.US).orEmpty()
             if (displayName.endsWith(".m3u8")) return true
+
+            val mime = runCatching { contentResolver.getType(uri)?.lowercase(Locale.US) }.getOrNull().orEmpty()
+            if (mime == "application/vnd.apple.mpegurl" || mime.contains("m3u8")) return true
         }
         return false
     }
 
     private fun isM3uPlaylistUri(uri: Uri): Boolean {
         if (isHlsM3u8Uri(uri)) return false
-        val cleanUrl = uri.toString().substringBefore('?').substringBefore('#').lowercase(Locale.US)
-        if (cleanUrl.endsWith(".m3u")) return true
-
-        val displayName = if (uri.scheme.equals("content", ignoreCase = true)) {
-            queryContentDisplayName(uri)?.lowercase(Locale.US).orEmpty()
-        } else {
-            uri.lastPathSegment?.lowercase(Locale.US).orEmpty()
-        }
-        if (displayName.endsWith(".m3u")) return true
+        if (isExplicitM3uPlaylistUri(uri)) return true
 
         val fullLower = uri.toString().lowercase(Locale.US)
         return Regex("""\.m3u(?:$|[/?#&])""").containsMatchIn(fullLower) ||
@@ -3588,18 +3594,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun isHlsManifestContent(rawText: String): Boolean {
-        val head = rawText.removePrefix("\uFEFF").trimStart().take(3000).uppercase(Locale.US)
+        val head = rawText.removePrefix("\uFEFF").trimStart().take(4000).uppercase(Locale.US)
         if (!head.contains("#EXTM3U")) return false
+
+        // Jika mengandung atribut playlist IPTV, jelas merupakan M3U channel playlist
+        val iptvIndicators = listOf(
+            "#KODIPROP:",
+            "GROUP-TITLE=",
+            "TVG-LOGO=",
+            "TVG-ID=",
+            "#EXTGRP:"
+        )
+        if (iptvIndicators.any { head.contains(it) }) return false
+
+        // Direktif khusus manifest media HLS (.m3u8)
         val hlsDirectives = listOf(
-            "#EXT-X-VERSION",
             "#EXT-X-TARGETDURATION",
             "#EXT-X-STREAM-INF",
-            "#EXT-X-MEDIA",
+            "#EXT-X-I-FRAME-STREAM-INF",
             "#EXT-X-MEDIA-SEQUENCE",
             "#EXT-X-PLAYLIST-TYPE",
             "#EXT-X-ENDLIST",
-            "#EXT-X-KEY",
-            "#EXT-X-INDEPENDENT-SEGMENTS",
             "#EXT-X-MAP"
         )
         return hlsDirectives.any { head.contains(it) }
@@ -3711,8 +3726,7 @@ class MainActivity : AppCompatActivity() {
         thread(name = "StreamLoader-$generation") {
             try {
                 val rawText = readTextFromUri(uri)
-                // Jika isi manifest adalah HLS (.m3u8), perlakukan sebagai 1 streaming media utuh
-                if (isHlsManifestContent(rawText)) {
+                if (!isExplicitM3uPlaylistUri(uri) && isHlsManifestContent(rawText)) {
                     if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@thread
                     runOnUiThread {
                         if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@runOnUiThread
@@ -3759,7 +3773,7 @@ class MainActivity : AppCompatActivity() {
         thread(name = "M3uLoader-$generation") {
             try {
                 val rawText = readTextFromUri(uri)
-                if (isHlsManifestContent(rawText)) {
+                if (!isExplicitM3uPlaylistUri(uri) && isHlsManifestContent(rawText)) {
                     if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@thread
                     runOnUiThread {
                         if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@runOnUiThread
@@ -4307,9 +4321,9 @@ class StraightSpeedometerView(context: Context) : View(context) {
 
         textHintPaint.color = if (isLocked) 0xFFFFD54F.toInt() else 0xFFCCCCCC.toInt()
         val hintText = when {
-            isLocked -> "LOCKED • Swipe → to unlock"
-            isAdjusting -> "Swipe ↑/↓ adjust • Swipe ← lock"
-            else -> "Hold + Swipe ↑/↓ speed"
+            isLocked -> "LOCKED â¢ Swipe â to unlock"
+            isAdjusting -> "Swipe â/â adjust â¢ Swipe â lock"
+            else -> "Hold + Swipe â/â speed"
         }
         canvas.drawText(hintText, w / 2f, h - dp(9f), textHintPaint)
     }
