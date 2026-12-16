@@ -47,21 +47,22 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.C
-import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.decoder.DecoderInputBuffer
-import androidx.media3.exoplayer.FormatHolder
-import androidx.media3.exoplayer.LoadingInfo
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.FormatHolder
+import androidx.media3.exoplayer.LoadingInfo
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm
@@ -112,11 +113,17 @@ class MainActivity : AppCompatActivity() {
     private var externalSubtitleUri: Uri? = null
     private var externalSubtitleMime: String = MimeTypes.APPLICATION_SUBRIP
     private var subtitleDisabledByUser = false
+    private var lastKnownPlaybackPositionMs: Long = 0L
+
+    // Generation tokens untuk mencegah race condition background thread
+    @Volatile
+    private var playlistLoadGeneration: Int = 0
+    @Volatile
+    private var subtitleLoadGeneration: Int = 0
 
     // Subtitle sync state
     private var subtitleOffsetMs: Long = 0L
     private var isSubtitleSyncPanelOpen = false
-    private var isExternalCuesLoading = false
     private val externalSubtitleCues = mutableListOf<SubtitleCueItem>()
     private val embeddedSubtitleCues = mutableListOf<SubtitleCueItem>()
     private var activeSubtitleCues: List<SubtitleCueItem> = emptyList()
@@ -326,16 +333,35 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         val target = currentChannel ?: loadedChannels.firstOrNull() ?: defaultChannel
-        playChannel(target)
+        if (player == null) {
+            playChannel(
+                target,
+                startPositionMs = lastKnownPlaybackPositionMs,
+                autoPlay = true,
+                resetSpeed = false
+            )
+        }
     }
 
     override fun onStop() {
         super.onStop()
+        lastKnownPlaybackPositionMs = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
         resetLongPressState()
         hudHandler.removeCallbacks(syncHighlightRunnable)
+        hudHandler.removeCallbacks(hideHudRunnable)
+        hudHandler.removeCallbacks(hideSpeedHudRunnable)
+        hudHandler.removeCallbacks(suppressControllerRunnable)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || !isInPictureInPictureMode) {
             releasePlayer()
         }
+    }
+
+    override fun onDestroy() {
+        playlistLoadGeneration++
+        subtitleLoadGeneration++
+        hudHandler.removeCallbacksAndMessages(null)
+        releasePlayer()
+        super.onDestroy()
     }
 
     @Deprecated("Deprecated in Java")
@@ -435,7 +461,12 @@ class MainActivity : AppCompatActivity() {
         updateSyncPanelRuntimeState()
 
         if (externalSubtitleUri != null && !subtitleDisabledByUser) {
-            loadExternalSubtitleCuesIfNeeded(externalSubtitleUri!!)
+            if (externalSubtitleCues.isNotEmpty()) {
+                activeSubtitleCues = externalSubtitleCues.toList()
+                rebuildSubtitleCueList(activeSubtitleCues)
+            } else {
+                loadExternalSubtitleCuesIfNeeded(externalSubtitleUri!!)
+            }
         } else {
             activeSubtitleCues = embeddedSubtitleCues.toList()
             rebuildSubtitleCueList(activeSubtitleCues)
@@ -455,16 +486,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadExternalSubtitleCuesIfNeeded(uri: Uri) {
-        if (isExternalCuesLoading) return
-        isExternalCuesLoading = true
+        val generation = ++subtitleLoadGeneration
         activeSubtitleCues = emptyList()
         rebuildSubtitleCueList(emptyList(), placeholder = "Loading subtitle lines...")
-        thread {
+        thread(name = "SubtitleLoader-$generation") {
             try {
                 val raw = readTextFromUri(uri)
                 val parsed = parseSrtOrVtt(raw)
+                if (isFinishing || isDestroyed || generation != subtitleLoadGeneration) return@thread
                 runOnUiThread {
-                    isExternalCuesLoading = false
+                    if (isFinishing || isDestroyed || generation != subtitleLoadGeneration) return@runOnUiThread
                     externalSubtitleCues.clear()
                     externalSubtitleCues.addAll(parsed)
                     if (isSubtitleSyncPanelOpen && externalSubtitleUri == uri) {
@@ -473,8 +504,9 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             } catch (_: Exception) {
+                if (isFinishing || isDestroyed || generation != subtitleLoadGeneration) return@thread
                 runOnUiThread {
-                    isExternalCuesLoading = false
+                    if (isFinishing || isDestroyed || generation != subtitleLoadGeneration) return@runOnUiThread
                     if (isSubtitleSyncPanelOpen) {
                         rebuildSubtitleCueList(
                             emptyList(),
@@ -1867,15 +1899,30 @@ class MainActivity : AppCompatActivity() {
                         2 -> showSubtitleUrlDialog()
                         3 -> {
                             subtitleDisabledByUser = true
+                            val hadExternal = externalSubtitleUri != null
                             externalSubtitleUri = null
                             externalSubtitleCues.clear()
                             subtitleOffsetMs = 0L
                             closeSubtitleSyncPanel()
-                            player?.trackSelectionParameters = player?.trackSelectionParameters
-                                ?.buildUpon()
-                                ?.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                                ?.build() ?: return@setOnClickListener
-                            currentChannel?.let { playChannel(it) }
+                            val exo = player
+                            if (exo != null) {
+                                exo.trackSelectionParameters = exo.trackSelectionParameters
+                                    .buildUpon()
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                    .build()
+                                if (hadExternal) {
+                                    val posMs = exo.currentPosition.coerceAtLeast(0L)
+                                    val wasPlaying = exo.playWhenReady
+                                    currentChannel?.let {
+                                        playChannel(
+                                            it,
+                                            startPositionMs = posMs,
+                                            autoPlay = wasPlaying,
+                                            resetSpeed = false
+                                        )
+                                    }
+                                }
+                            }
                             showGestureHud("Sub OFF")
                         }
                     }
@@ -1971,6 +2018,9 @@ class MainActivity : AppCompatActivity() {
                 }
                 setOnClickListener {
                     val target = choices[index].second
+                    val hadExternal = externalSubtitleUri != null
+                    externalSubtitleUri = null
+                    externalSubtitleCues.clear()
                     val builder = exoPlayer.trackSelectionParameters.buildUpon()
                     if (target == null) {
                         subtitleDisabledByUser = true
@@ -1985,6 +2035,18 @@ class MainActivity : AppCompatActivity() {
                         showGestureHud("Embedded Sub ON • Open Subtitle > Sync")
                     }
                     exoPlayer.trackSelectionParameters = builder.build()
+                    if (hadExternal) {
+                        val posMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                        val wasPlaying = exoPlayer.playWhenReady
+                        currentChannel?.let {
+                            playChannel(
+                                it,
+                                startPositionMs = posMs,
+                                autoPlay = wasPlaying,
+                                resetSpeed = false
+                            )
+                        }
+                    }
                     dialog.dismiss()
                 }
             }
@@ -2103,7 +2165,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyExternalSubtitle(uri: Uri) {
         subtitleDisabledByUser = false
-        val uriStr = uri.toString().lowercase()
+        val uriStr = uri.toString().lowercase(Locale.US)
         externalSubtitleMime = if (uriStr.contains(".vtt")) {
             MimeTypes.TEXT_VTT
         } else {
@@ -2112,7 +2174,27 @@ class MainActivity : AppCompatActivity() {
         externalSubtitleUri = uri
         externalSubtitleCues.clear()
         subtitleOffsetMs = 0L
-        currentChannel?.let { playChannel(it) }
+
+        val exo = player
+        val ch = currentChannel
+        if (exo != null && ch != null) {
+            val posMs = exo.currentPosition.coerceAtLeast(0L)
+            val wasPlaying = exo.playWhenReady
+            exo.trackSelectionParameters = exo.trackSelectionParameters
+                .buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .build()
+            playChannel(
+                ch,
+                startPositionMs = posMs,
+                autoPlay = wasPlaying,
+                resetSpeed = false
+            )
+        }
+        if (isSubtitleSyncPanelOpen) {
+            loadExternalSubtitleCuesIfNeeded(uri)
+        }
         showGestureHud("Sub ON • Open Subtitle > Sync")
     }
 
@@ -2184,8 +2266,39 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
+                override fun onPlayerError(error: PlaybackException) {
+                    // Jika gagal memuat subtitle eksternal, pulihkan video tanpa subtitle eksternal
+                    if (externalSubtitleUri != null && !subtitleDisabledByUser) {
+                        val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                        externalSubtitleUri = null
+                        externalSubtitleCues.clear()
+                        subtitleOffsetMs = 0L
+                        closeSubtitleSyncPanel()
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Subtitle gagal dimuat, melanjutkan video",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        currentChannel?.let {
+                            playChannel(
+                                it,
+                                startPositionMs = resumePos,
+                                autoPlay = true,
+                                resetSpeed = false
+                            )
+                        }
+                    } else {
+                        binding.loadingSpinner.visibility = View.GONE
+                        setCenterControlsVisible(true)
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Playback error: ${error.errorCodeName}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+
                 override fun onCues(cueGroup: CueGroup) {
-                    // Kumpulkan cue embedded untuk subtitle sync panel
                     if (externalSubtitleUri != null && !subtitleDisabledByUser) return
                     val posMs = (cueGroup.presentationTimeUs / 1000L).coerceAtLeast(0L)
                     var added = false
@@ -2255,6 +2368,7 @@ class MainActivity : AppCompatActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         val uri = extractUriFromIntent(intent)
         if (uri == null) {
+            playlistLoadGeneration++
             loadedChannels = listOf(defaultChannel)
             updatePlaylistActionVisibility(1)
             playChannel(defaultChannel)
@@ -2262,12 +2376,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         val unwrappedStream = extractStreamParamIfPresent(uri)
-        val uriStr = uri.toString().lowercase()
+        val uriStr = uri.toString().lowercase(Locale.US)
         val isPlaylist = uriStr.contains(".m3u") || uriStr.contains("playlist")
 
         if (isPlaylist) {
             loadM3uFromUri(uri)
         } else if (unwrappedStream != null) {
+            playlistLoadGeneration++
             val ch = M3uChannel(title = "Stream Intent", streamUrl = unwrappedStream)
             loadedChannels = listOf(ch)
             updatePlaylistActionVisibility(1)
@@ -2304,13 +2419,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadM3uOrDirectStream(uri: Uri) {
+        val generation = ++playlistLoadGeneration
         binding.loadingSpinner.visibility = View.VISIBLE
         setCenterControlsVisible(false)
-        thread {
+        thread(name = "StreamLoader-$generation") {
             try {
                 val rawText = readTextFromUri(uri)
                 val channels = M3uParser.parse(rawText)
+                if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@thread
                 runOnUiThread {
+                    if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@runOnUiThread
                     binding.loadingSpinner.visibility = View.GONE
                     if (channels.isNotEmpty()) {
                         loadedChannels = channels
@@ -2324,7 +2442,9 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             } catch (_: Exception) {
+                if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@thread
                 runOnUiThread {
+                    if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@runOnUiThread
                     binding.loadingSpinner.visibility = View.GONE
                     val direct = M3uChannel(title = "Stream", streamUrl = uri.toString())
                     loadedChannels = listOf(direct)
@@ -2336,13 +2456,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadM3uFromUri(uri: Uri) {
+        val generation = ++playlistLoadGeneration
         binding.loadingSpinner.visibility = View.VISIBLE
         setCenterControlsVisible(false)
-        thread {
+        thread(name = "M3uLoader-$generation") {
             try {
                 val rawText = readTextFromUri(uri)
                 val channels = M3uParser.parse(rawText)
+                if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@thread
                 runOnUiThread {
+                    if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@runOnUiThread
                     binding.loadingSpinner.visibility = View.GONE
                     if (channels.isEmpty()) {
                         Toast.makeText(this, "M3U playlist is empty", Toast.LENGTH_SHORT).show()
@@ -2353,7 +2476,9 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             } catch (e: Exception) {
+                if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@thread
                 runOnUiThread {
+                    if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@runOnUiThread
                     binding.loadingSpinner.visibility = View.GONE
                     Toast.makeText(this, "Failed: ${e.message}", Toast.LENGTH_LONG).show()
                 }
@@ -2362,7 +2487,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun readTextFromUri(uri: Uri): String {
-        return when (uri.scheme?.lowercase()) {
+        return when (uri.scheme?.lowercase(Locale.US)) {
             "content", "file" -> {
                 contentResolver.openInputStream(uri)?.use { input ->
                     BufferedReader(InputStreamReader(input)).readText()
@@ -2375,8 +2500,12 @@ class MainActivity : AppCompatActivity() {
                     readTimeout = 15000
                     setRequestProperty("User-Agent", "Mozilla/5.0")
                 }
-                conn.inputStream.use { input ->
-                    BufferedReader(InputStreamReader(input)).readText()
+                try {
+                    conn.inputStream.use { input ->
+                        BufferedReader(InputStreamReader(input)).readText()
+                    }
+                } finally {
+                    conn.disconnect()
                 }
             }
 
@@ -2394,9 +2523,34 @@ class MainActivity : AppCompatActivity() {
         autoPlay: Boolean = true,
         resetSpeed: Boolean = true
     ) {
+        val isSwitchingChannel = currentChannel != channel
         currentChannel = channel
-        if (resetSpeed) {
+
+        // Pastikan player diinisialisasi terlebih dahulu sebelum mengatur speed & track
+        ensurePlayerInitialized()
+        val exoPlayer = player ?: return
+
+        isFastForwarding2x = false
+        isScrubbingByLongPress = false
+        lastLiveSeekElapsedMs = 0L
+        hudHandler.removeCallbacks(suppressControllerRunnable)
+
+        if (isSwitchingChannel) {
+            currentVideoWidth = 0
+            currentVideoHeight = 0
             currentProgramTitle = null
+            embeddedSubtitleCues.clear()
+            selectedSyncCueStartMs = null
+            lastHighlightedCueStartMs = null
+            lastKnownPlaybackPositionMs = 0L
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                .buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                .build()
+        }
+
+        if (resetSpeed) {
             isSpeedLocked = false
             isSpeedAdjusting = false
             lockedPlaybackSpeed = 1.0f
@@ -2404,11 +2558,11 @@ class MainActivity : AppCompatActivity() {
             speedometerView.visibility = View.GONE
             tvSpeedLockedBadge.visibility = View.GONE
         } else {
+            isSpeedAdjusting = false
             setPlaybackSpeedInternal(if (isSpeedLocked) lockedPlaybackSpeed else currentPlaybackSpeed)
         }
+
         updateHeaderLabels()
-        ensurePlayerInitialized()
-        val exoPlayer = player ?: return
         binding.loadingSpinner.visibility = View.VISIBLE
         setCenterControlsVisible(false)
 
@@ -2421,6 +2575,8 @@ class MainActivity : AppCompatActivity() {
                 setUserAgent(it.value)
             }
         }
+        // Gunakan DefaultDataSource.Factory agar content://, file://, dan http(s):// semua didukung
+        val unifiedDataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
 
         val mimeType = when {
             channel.streamUrl.contains(".m3u8", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
@@ -2465,7 +2621,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val mediaSourceFactory = DefaultMediaSourceFactory(this)
-            .setDataSourceFactory(httpFactory)
+            .setDataSourceFactory(unifiedDataSourceFactory)
 
         if (channel.drmScheme == "clearkey" && channel.clearKeyJson != null) {
             val clearKeyBytes = channel.clearKeyJson.toByteArray(Charsets.UTF_8)
@@ -2486,7 +2642,7 @@ class MainActivity : AppCompatActivity() {
                     .setMimeType(externalSubtitleMime)
                     .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
                     .build()
-                val subSource = SingleSampleMediaSource.Factory(httpFactory)
+                val subSource = SingleSampleMediaSource.Factory(unifiedDataSourceFactory)
                     .createMediaSource(subConfig, C.TIME_UNSET)
                 MergingMediaSource(baseSource, subSource)
             } ?: baseSource
@@ -2494,12 +2650,16 @@ class MainActivity : AppCompatActivity() {
             baseSource
         }
 
-        val wrappedSource = SubtitleOffsetMediaSource(finalSource, subtitleOffsetMs)
+        val sourceToPlay = if (subtitleOffsetMs != 0L) {
+            SubtitleOffsetMediaSource(finalSource, subtitleOffsetMs)
+        } else {
+            finalSource
+        }
 
         if (startPositionMs > 0L) {
-            exoPlayer.setMediaSource(wrappedSource, startPositionMs)
+            exoPlayer.setMediaSource(sourceToPlay, startPositionMs)
         } else {
-            exoPlayer.setMediaSource(wrappedSource)
+            exoPlayer.setMediaSource(sourceToPlay)
         }
         exoPlayer.prepare()
         exoPlayer.playWhenReady = autoPlay
@@ -2545,8 +2705,8 @@ private class SubtitleOffsetMediaPeriod(
     private val offsetMs: Long
 ) : MediaPeriod {
 
-    private fun isTextSelection(selection: ExoTrackSelection): Boolean {
-        if (selection.length() <= 0) return false
+    private fun isTextSelection(selection: ExoTrackSelection?): Boolean {
+        if (selection == null || selection.length() <= 0) return false
         val fmt = selection.getFormat(0)
         val mime = fmt.sampleMimeType ?: return false
         return MimeTypes.getTrackType(mime) == C.TRACK_TYPE_TEXT
@@ -2585,11 +2745,12 @@ private class SubtitleOffsetMediaPeriod(
         val result = delegate.selectTracks(
             selections, mayRetainStreamFlags, streams, streamResetFlags, positionUs
         )
-        for (i in streams.indices) {
-            val sel = selections[i]
-            val s = streams[i]
-            if (sel != null && s != null && isTextSelection(sel)) {
-                streams[i] = SubtitleOffsetSampleStream(s, offsetMs)
+        if (offsetMs != 0L) {
+            for (i in streams.indices) {
+                val s = streams[i]
+                if (s != null && isTextSelection(selections[i])) {
+                    streams[i] = SubtitleOffsetSampleStream(s, offsetMs)
+                }
             }
         }
         return result
@@ -2615,7 +2776,6 @@ private class SubtitleOffsetMediaPeriod(
     override fun isLoading(): Boolean = delegate.isLoading
 
     override fun reevaluateBuffer(positionUs: Long) = delegate.reevaluateBuffer(positionUs)
-
 }
 
 private class SubtitleOffsetSampleStream(
@@ -2635,10 +2795,12 @@ private class SubtitleOffsetSampleStream(
         val result = delegate.readData(formatHolder, sampleHolder, readFlags)
         val fmt = formatHolder.format
         if (fmt != null && offsetMs != 0L) {
-            // Negatif karena Format.subsampleOffsetUs dikurangkan di TextRenderer
-            formatHolder.format = fmt.buildUpon()
-                .setSubsampleOffsetUs(-offsetMs * 1000L)
-                .build()
+            val targetOffsetUs = -offsetMs * 1000L
+            if (fmt.subsampleOffsetUs != targetOffsetUs) {
+                formatHolder.format = fmt.buildUpon()
+                    .setSubsampleOffsetUs(targetOffsetUs)
+                    .build()
+            }
         }
         return result
     }
@@ -2747,6 +2909,12 @@ class StraightSpeedometerView(context: Context) : View(context) {
             displayedSpeed = targetSpeed
             invalidate()
         }
+    }
+
+    override fun onDetachedFromWindow() {
+        animator?.cancel()
+        animator = null
+        super.onDetachedFromWindow()
     }
 
     override fun onDraw(canvas: Canvas) {
