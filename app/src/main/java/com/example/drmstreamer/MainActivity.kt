@@ -7,7 +7,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
@@ -44,7 +48,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.C
 import androidx.media3.common.Format
-import androidx.media3.common.FormatHolder
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
@@ -55,6 +58,8 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.decoder.DecoderInputBuffer
+import androidx.media3.exoplayer.FormatHolder
+import androidx.media3.exoplayer.LoadingInfo
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
@@ -68,7 +73,8 @@ import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.SampleStream
 import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.exoplayer.source.WrappingMediaSource
-import androidx.media3.exoplayer.trackselection.TrackSelection
+import androidx.media3.exoplayer.trackselection.ExoTrackSelection
+import androidx.media3.exoplayer.upstream.Allocator
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.TimeBar
 import com.example.drmstreamer.databinding.ActivityMainBinding
@@ -82,6 +88,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
+    private val typeface: Typeface = Typeface.DEFAULT
 
     data class SubtitleCueItem(
         val startMs: Long,
@@ -2513,8 +2520,15 @@ private class SubtitleOffsetMediaSource(
     private val offsetMs: Long
 ) : WrappingMediaSource(wrapped) {
 
-    override fun createPeriod(id: MediaSource.MediaPeriodId, playbackLooper: Looper): MediaPeriod {
-        return SubtitleOffsetMediaPeriod(super.createPeriod(id, playbackLooper), offsetMs)
+    override fun createPeriod(
+        id: MediaSource.MediaPeriodId,
+        allocator: Allocator,
+        startPositionUs: Long
+    ): MediaPeriod {
+        return SubtitleOffsetMediaPeriod(
+            super.createPeriod(id, allocator, startPositionUs),
+            offsetMs
+        )
     }
 
     override fun releasePeriod(mediaPeriod: MediaPeriod) {
@@ -2531,8 +2545,8 @@ private class SubtitleOffsetMediaPeriod(
     private val offsetMs: Long
 ) : MediaPeriod {
 
-    private fun isTextSelection(selection: TrackSelection): Boolean {
-        if (selection.length <= 0) return false
+    private fun isTextSelection(selection: ExoTrackSelection): Boolean {
+        if (selection.length() <= 0) return false
         val fmt = selection.getFormat(0)
         val mime = fmt.sampleMimeType ?: return false
         return MimeTypes.getTrackType(mime) == C.TRACK_TYPE_TEXT
@@ -2556,30 +2570,26 @@ private class SubtitleOffsetMediaPeriod(
     override fun getTrackGroups() = delegate.trackGroups
 
     override fun selectTracks(
-        selections: Array<TrackSelection>,
+        selections: Array<ExoTrackSelection?>,
         mayRetainStreamFlags: BooleanArray,
-        streams: Array<SampleStream?>?,
+        streams: Array<SampleStream?>,
         streamResetFlags: BooleanArray,
         positionUs: Long
     ): Long {
-        if (streams != null) {
-            for (i in streams.indices) {
-                val s = streams[i]
-                if (s is SubtitleOffsetSampleStream) {
-                    streams[i] = s.delegate
-                }
+        for (i in streams.indices) {
+            val s = streams[i]
+            if (s is SubtitleOffsetSampleStream) {
+                streams[i] = s.delegate
             }
         }
         val result = delegate.selectTracks(
             selections, mayRetainStreamFlags, streams, streamResetFlags, positionUs
         )
-        if (streams != null) {
-            for (i in streams.indices) {
-                val sel = selections[i]
-                val s = streams[i]
-                if (sel != null && s != null && isTextSelection(sel)) {
-                    streams[i] = SubtitleOffsetSampleStream(s, offsetMs)
-                }
+        for (i in streams.indices) {
+            val sel = selections[i]
+            val s = streams[i]
+            if (sel != null && s != null && isTextSelection(sel)) {
+                streams[i] = SubtitleOffsetSampleStream(s, offsetMs)
             }
         }
         return result
@@ -2599,13 +2609,13 @@ private class SubtitleOffsetMediaPeriod(
 
     override fun getNextLoadPositionUs(): Long = delegate.nextLoadPositionUs
 
-    override fun continueLoading(positionUs: Long): Boolean = delegate.continueLoading(positionUs)
+    override fun continueLoading(loadingInfo: LoadingInfo): Boolean =
+        delegate.continueLoading(loadingInfo)
 
     override fun isLoading(): Boolean = delegate.isLoading
 
     override fun reevaluateBuffer(positionUs: Long) = delegate.reevaluateBuffer(positionUs)
 
-    override fun releasePeriod() = delegate.releasePeriod()
 }
 
 private class SubtitleOffsetSampleStream(
@@ -2634,8 +2644,6 @@ private class SubtitleOffsetSampleStream(
     }
 
     override fun skipData(positionUs: Long): Int = delegate.skipData(positionUs)
-
-    override fun seekToUs(positionUs: Long) = delegate.seekToUs(positionUs)
 }
 
 // ============================================================
