@@ -126,6 +126,23 @@ class MainActivity : AppCompatActivity() {
         private const val SUBTITLE_SEEKBAR_MAX = 600         // -30s..+30s step 100ms
         private const val SUBTITLE_SEEKBAR_CENTER = 300
         private const val DEFAULT_GROUP_NAME = "Umum"
+
+        // Simbol Unicode aman (anti-mojibake)
+        private const val ICON_CHECK = "\u2713"
+        private const val ICON_CLOSE = "\u2715"
+        private const val ICON_PLAY = "\u25B6"
+        private const val ICON_PAUSE = "\u275A\u275A"
+        private const val ICON_ARROW_RIGHT_TRI = "\u25B8"
+        private const val ICON_ARROW_DOWN_TRI = "\u25BE"
+        private const val ICON_SQUARE_CONTAIN = "\u25A3"
+        private const val ICON_BOLT = "\u26A1"
+        private const val ICON_BULLET = "\u2022"
+        private const val ICON_ARROW_RIGHT = "\u2192"
+        private const val ICON_ARROW_LEFT = "\u2190"
+        private const val ICON_ARROW_UP = "\u2191"
+        private const val ICON_ARROW_DOWN = "\u2193"
+        private const val ICON_SYNC = "\u21C4"
+        private const val ICON_EM_DASH = "\u2014"
     }
 
     private lateinit var binding: ActivityMainBinding
@@ -223,7 +240,7 @@ class MainActivity : AppCompatActivity() {
             speedometerView.visibility = View.GONE
             if (isSpeedLocked) {
                 tvSpeedLockedBadge.text =
-                    "â¡ ${String.format(Locale.US, "%.2fx", lockedPlaybackSpeed)} LOCKED â¢ Swipe â to unlock"
+                    "$ICON_BOLT ${String.format(Locale.US, "%.2fx", lockedPlaybackSpeed)} LOCKED $ICON_BULLET Swipe $ICON_ARROW_RIGHT to unlock"
                 tvSpeedLockedBadge.visibility = View.VISIBLE
             } else {
                 tvSpeedLockedBadge.visibility = View.GONE
@@ -364,7 +381,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 10.5f
             setTextColor(0xFFB0BEC5.toInt())
             setPadding(dp(4), dp(2), dp(4), dp(4))
-            text = "Sinkronisasi normal (0 ms) â¢ Geser kiri/kanan pada video untuk presisi 1 ms"
+            text = "Sinkronisasi normal (0 ms) $ICON_BULLET Geser kiri/kanan pada video untuk presisi 1 ms"
         }
         tvSyncStatusDesc = statusDesc
         panelRoot.addView(statusDesc, (headerIdx + 1).coerceAtMost(panelRoot.childCount))
@@ -1108,7 +1125,7 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         renderExternalSubtitlesAtCurrentPosition(force = true)
                         scheduleSubtitleRenderLoop()
-                        showGestureHud("Sub ON (${parsed.size} baris) â¢ Buka Subtitle > Sync")
+                        showGestureHud("Sub ON (${parsed.size} baris) $ICON_BULLET Buka Subtitle > Sync")
                     }
                     if (openAfterLoad && !isSubtitleSyncPanelOpen && parsed.isNotEmpty()) {
                         openSubtitleSyncPanel()
@@ -1547,7 +1564,7 @@ class MainActivity : AppCompatActivity() {
                 lastManualCueScrollElapsedMs = 0L
                 setSubtitleOffsetInternal(desiredOffset, applyEmbeddedNow = true)
                 showGestureHud(
-                    "Synced â ${formatCueTime(cue.startMs)} (${formatOffsetShort(desiredOffset)})"
+                    "Synced $ICON_ARROW_RIGHT ${formatCueTime(cue.startMs)} (${formatOffsetShort(desiredOffset)})"
                 )
             }
 
@@ -1633,11 +1650,11 @@ class MainActivity : AppCompatActivity() {
         binding.tvSubtitleSyncOffset.text = "${subtitleOffsetMs} ms"
         tvSyncStatusDesc?.text = when {
             subtitleOffsetMs > 0L ->
-                "Subtitel ditampilkan ${subtitleOffsetMs} ms lebih lambat â¢ Geser â/â presisi 1 ms"
+                "Subtitel ditampilkan ${subtitleOffsetMs} ms lebih lambat $ICON_BULLET Geser $ICON_ARROW_LEFT/$ICON_ARROW_RIGHT presisi 1 ms"
             subtitleOffsetMs < 0L ->
-                "Subtitel ditampilkan ${abs(subtitleOffsetMs)} ms lebih cepat â¢ Geser â/â presisi 1 ms"
+                "Subtitel ditampilkan ${abs(subtitleOffsetMs)} ms lebih cepat $ICON_BULLET Geser $ICON_ARROW_LEFT/$ICON_ARROW_RIGHT presisi 1 ms"
             else ->
-                "Sinkronisasi normal (0 ms) â¢ Geser â/â pada video untuk presisi 1 ms"
+                "Sinkronisasi normal (0 ms) $ICON_BULLET Geser $ICON_ARROW_LEFT/$ICON_ARROW_RIGHT pada video untuk presisi 1 ms"
         }
     }
 
@@ -1759,7 +1776,7 @@ class MainActivity : AppCompatActivity() {
             groupedMap[selectedPlaylistGroup]?.size ?: 0
         }
         binding.tvDrawerCount.text = if (selectedPlaylistGroup == null) {
-            "${loadedChannels.size} ch â¢ ${groupedMap.size} grup"
+            "${loadedChannels.size} ch $ICON_BULLET ${groupedMap.size} grup"
         } else {
             "$visibleCount/${loadedChannels.size} ch"
         }
@@ -1868,7 +1885,7 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             val playIcon = TextView(this).apply {
-                text = "â¶"
+                text = ICON_PLAY
                 textSize = 16f
                 setTextColor(if (isSelected) Color.WHITE else 0xFFCCCCCC.toInt())
                 gravity = Gravity.CENTER
@@ -1909,10 +1926,10 @@ class MainActivity : AppCompatActivity() {
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
             }
-            val drmTag = ch.drmScheme?.takeIf { it.isNotBlank() }?.uppercase()?.let { " â¢ $it" } ?: ""
+            val drmTag = ch.drmScheme?.takeIf { it.isNotBlank() }?.uppercase()?.let { " $ICON_BULLET $it" } ?: ""
             val hostStr = runCatching { Uri.parse(ch.streamUrl).host }.getOrNull() ?: "Stream"
             val tvMeta = TextView(this).apply {
-                text = if (isSelected) "Sedang diputar â¢ $groupStr$drmTag" else "$groupStr$drmTag"
+                text = if (isSelected) "Sedang diputar $ICON_BULLET $groupStr$drmTag" else "$groupStr$drmTag"
                 textSize = 11f
                 setTextColor(if (isSelected) 0xFF8AB4F8.toInt() else 0xFF999999.toInt())
                 maxLines = 1
@@ -1976,7 +1993,11 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                val arrow = if (selectedPlaylistGroup != null) "â£" else if (isCollapsed) "â¸" else "â¾"
+                val arrow = when {
+                    selectedPlaylistGroup != null -> ICON_SQUARE_CONTAIN
+                    isCollapsed -> ICON_ARROW_RIGHT_TRI
+                    else -> ICON_ARROW_DOWN_TRI
+                }
                 val tvGroupTitle = TextView(this).apply {
                     text = "$arrow  $grpName"
                     textSize = 12f
@@ -2293,7 +2314,7 @@ class MainActivity : AppCompatActivity() {
                     setPlaybackSpeedInternal(2.0f)
                     speedometerView.setSpeed(2.0f, locked = false, adjusting = false, animate = false)
                     binding.tvGestureHud.text =
-                        "2x >>  |  Swipe â/â Seek â¢ â/â Speed â¢ â Lock"
+                        "2x >>  |  Swipe $ICON_ARROW_LEFT/$ICON_ARROW_RIGHT Seek $ICON_BULLET $ICON_ARROW_UP/$ICON_ARROW_DOWN Speed $ICON_BULLET $ICON_ARROW_LEFT Lock"
                     binding.tvGestureHud.visibility = View.VISIBLE
                     hudHandler.removeCallbacks(hideHudRunnable)
                 }
@@ -2326,10 +2347,10 @@ class MainActivity : AppCompatActivity() {
                     if (exo != null) {
                         if (exo.isPlaying) {
                             exo.pause()
-                            showGestureHud("ââ Paused (Geser â/â untuk 1 ms)")
+                            showGestureHud("$ICON_PAUSE Paused (Geser $ICON_ARROW_LEFT/$ICON_ARROW_RIGHT untuk 1 ms)")
                         } else {
                             exo.play()
-                            showGestureHud("â¶ Playing")
+                            showGestureHud("$ICON_PLAY Playing")
                         }
                     }
                     return true
@@ -2380,7 +2401,7 @@ class MainActivity : AppCompatActivity() {
                                 setSubtitleOffsetInternal(targetOffset, applyEmbeddedNow = false)
                             }
                             binding.tvGestureHud.text =
-                                "â Sub Offset: ${formatOffsetShort(subtitleOffsetMs)}"
+                                "$ICON_SYNC Sub Offset: ${formatOffsetShort(subtitleOffsetMs)}"
                             binding.tvGestureHud.visibility = View.VISIBLE
                             hudHandler.removeCallbacks(hideHudRunnable)
                         }
@@ -2601,7 +2622,7 @@ class MainActivity : AppCompatActivity() {
                         speedometerView.visibility = View.GONE
                         if (isSpeedLocked) {
                             tvSpeedLockedBadge.text =
-                                "â¡ ${String.format(Locale.US, "%.2fx", lockedPlaybackSpeed)} LOCKED â¢ Swipe â to unlock"
+                                "$ICON_BOLT ${String.format(Locale.US, "%.2fx", lockedPlaybackSpeed)} LOCKED $ICON_BULLET Swipe $ICON_ARROW_RIGHT to unlock"
                             tvSpeedLockedBadge.visibility = View.VISIBLE
                         } else {
                             tvSpeedLockedBadge.visibility = View.GONE
@@ -2676,7 +2697,7 @@ class MainActivity : AppCompatActivity() {
                 val index = resizeModes.indexOf(label)
                 val selected = index == resizeModeIndex
                 val cell = TextView(this).apply {
-                    text = if (selected) "â  $label" else label
+                    text = if (selected) "$ICON_CHECK  $label" else label
                     textSize = 13f
                     gravity = Gravity.CENTER
                     setTextColor(if (selected) Color.WHITE else 0xFFDDDDDD.toInt())
@@ -2781,7 +2802,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         val indicator = TextView(this).apply {
-            text = if (selected) "â" else ""
+            text = if (selected) ICON_CHECK else ""
             textSize = 13f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
@@ -2885,7 +2906,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val btnClose = TextView(this).apply {
-            text = "â"
+            text = ICON_CLOSE
             textSize = 15f
             setTextColor(0xFFCCCCCC.toInt())
             setPadding(dp(10), dp(4), dp(4), dp(4))
@@ -2924,7 +2945,7 @@ class MainActivity : AppCompatActivity() {
 
             if (tracks.isEmpty()) {
                 val empty = TextView(this).apply {
-                    text = "â"
+                    text = ICON_EM_DASH
                     textSize = 13f
                     setTextColor(0xFF777777.toInt())
                     setPadding(dp(8), dp(8), dp(8), dp(8))
@@ -3055,7 +3076,7 @@ class MainActivity : AppCompatActivity() {
         val hasSub = hasLoadedSubtitle()
         if (hasSub) {
             val syncRow = TextView(this).apply {
-                text = "â  Sync Subtitle / Delay (${formatOffsetShort(subtitleOffsetMs)})"
+                text = "$ICON_SYNC  Sync Subtitle / Delay (${formatOffsetShort(subtitleOffsetMs)})"
                 textSize = 13f
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(0xFFFFD54F.toInt())
@@ -3092,7 +3113,7 @@ class MainActivity : AppCompatActivity() {
         items.forEachIndexed { index, label ->
             val selected = index == currentChecked
             val row = TextView(this).apply {
-                text = if (selected) "â  $label" else "      $label"
+                text = if (selected) "$ICON_CHECK  $label" else "      $label"
                 textSize = 13f
                 setTextColor(if (selected) Color.WHITE else 0xFFDDDDDD.toInt())
                 setTypeface(typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
@@ -3185,7 +3206,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val btnClose = TextView(this).apply {
-            text = "â"
+            text = ICON_CLOSE
             textSize = 14f
             setTextColor(0xFFCCCCCC.toInt())
             setPadding(dp(8), dp(2), dp(2), dp(2))
@@ -3203,7 +3224,7 @@ class MainActivity : AppCompatActivity() {
         choices.forEachIndexed { index, (label, _) ->
             val selected = index == checkedIdx
             val row = TextView(this).apply {
-                text = if (selected) "â  $label" else "      $label"
+                text = if (selected) "$ICON_CHECK  $label" else "      $label"
                 textSize = 13f
                 setTextColor(if (selected) Color.WHITE else 0xFFDDDDDD.toInt())
                 setTypeface(typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
@@ -3237,7 +3258,7 @@ class MainActivity : AppCompatActivity() {
                         builder.setOverrideForType(
                             TrackSelectionOverride(group.mediaTrackGroup, listOf(target.second))
                         )
-                        showGestureHud("Embedded Sub ON â¢ Buka Subtitle > Sync")
+                        showGestureHud("Embedded Sub ON $ICON_BULLET Buka Subtitle > Sync")
                     }
                     exoPlayer.trackSelectionParameters = builder.build()
                     dialog.dismiss()
@@ -3597,7 +3618,6 @@ class MainActivity : AppCompatActivity() {
         val head = rawText.removePrefix("\uFEFF").trimStart().take(4000).uppercase(Locale.US)
         if (!head.contains("#EXTM3U")) return false
 
-        // Jika mengandung atribut playlist IPTV, jelas merupakan M3U channel playlist
         val iptvIndicators = listOf(
             "#KODIPROP:",
             "GROUP-TITLE=",
@@ -3607,7 +3627,6 @@ class MainActivity : AppCompatActivity() {
         )
         if (iptvIndicators.any { head.contains(it) }) return false
 
-        // Direktif khusus manifest media HLS (.m3u8)
         val hlsDirectives = listOf(
             "#EXT-X-TARGETDURATION",
             "#EXT-X-STREAM-INF",
@@ -3667,7 +3686,6 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // File atau URL .m3u8 selalu dianggap sebagai 1 streaming media utuh (bukan playlist)
         if (isHlsM3u8Uri(uri)) {
             playAsSingleStream(uri)
             return
@@ -3812,7 +3830,7 @@ class MainActivity : AppCompatActivity() {
         return when (uri.scheme?.lowercase(Locale.US)) {
             "content", "file" -> {
                 contentResolver.openInputStream(uri)?.use { input ->
-                    BufferedReader(InputStreamReader(input)).readText()
+                    BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
                 } ?: error("Failed to read file")
             }
 
@@ -3825,7 +3843,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 try {
                     conn.inputStream.use { input ->
-                        BufferedReader(InputStreamReader(input)).readText()
+                        BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
                     }
                 } finally {
                     conn.disconnect()
@@ -4144,6 +4162,11 @@ class StraightSpeedometerView(context: Context) : View(context) {
     companion object {
         const val MIN_SPEED = 0.25f
         const val MAX_SPEED = 3.00f
+        private const val ICON_BULLET = "\u2022"
+        private const val ICON_ARROW_RIGHT = "\u2192"
+        private const val ICON_ARROW_LEFT = "\u2190"
+        private const val ICON_ARROW_UP = "\u2191"
+        private const val ICON_ARROW_DOWN = "\u2193"
     }
 
     private var displayedSpeed = 1.0f
@@ -4321,9 +4344,9 @@ class StraightSpeedometerView(context: Context) : View(context) {
 
         textHintPaint.color = if (isLocked) 0xFFFFD54F.toInt() else 0xFFCCCCCC.toInt()
         val hintText = when {
-            isLocked -> "LOCKED â¢ Swipe â to unlock"
-            isAdjusting -> "Swipe â/â adjust â¢ Swipe â lock"
-            else -> "Hold + Swipe â/â speed"
+            isLocked -> "LOCKED $ICON_BULLET Swipe $ICON_ARROW_RIGHT to unlock"
+            isAdjusting -> "Swipe $ICON_ARROW_UP/$ICON_ARROW_DOWN adjust $ICON_BULLET Swipe $ICON_ARROW_LEFT lock"
+            else -> "Hold + Swipe $ICON_ARROW_UP/$ICON_ARROW_DOWN speed"
         }
         canvas.drawText(hintText, w / 2f, h - dp(9f), textHintPaint)
     }
