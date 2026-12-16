@@ -23,8 +23,10 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import android.text.InputType
 import android.text.TextUtils
+import android.util.Log
 import android.util.Rational
 import android.view.GestureDetector
 import android.view.Gravity
@@ -70,9 +72,7 @@ import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaPeriod
 import androidx.media3.exoplayer.source.MediaSource
-import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.SampleStream
-import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.exoplayer.source.WrappingMediaSource
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import androidx.media3.exoplayer.upstream.Allocator
@@ -98,6 +98,7 @@ class MainActivity : AppCompatActivity() {
     )
 
     companion object {
+        private const val TAG = "DRMStreamer"
         private const val MIN_SUBTITLE_OFFSET_MS = -15_000L
         private const val MAX_SUBTITLE_OFFSET_MS = 15_000L
         private const val SUBTITLE_OFFSET_STEP_MS = 100L
@@ -1586,7 +1587,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showMediaTrackDialog() {
-        val exoPlayer = player ?: return
+        player ?: return
 
         data class TrackEntry(
             val groupIdx: Int,
@@ -2163,14 +2164,38 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun applyExternalSubtitle(uri: Uri) {
-        subtitleDisabledByUser = false
-        val uriStr = uri.toString().lowercase(Locale.US)
-        externalSubtitleMime = if (uriStr.contains(".vtt")) {
+    private fun detectSubtitleMimeType(uri: Uri): String {
+        val candidates = mutableListOf(uri.toString().lowercase(Locale.US))
+        try {
+            contentResolver.getType(uri)?.let { candidates.add(it.lowercase(Locale.US)) }
+            if (uri.scheme.equals("content", ignoreCase = true)) {
+                contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) {
+                            cursor.getString(idx)?.let { candidates.add(it.lowercase(Locale.US)) }
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return if (candidates.any { it.contains(".vtt") || it.contains("text/vtt") }) {
             MimeTypes.TEXT_VTT
         } else {
             MimeTypes.APPLICATION_SUBRIP
         }
+    }
+
+    private fun applyExternalSubtitle(uri: Uri) {
+        subtitleDisabledByUser = false
+        externalSubtitleMime = detectSubtitleMimeType(uri)
         externalSubtitleUri = uri
         externalSubtitleCues.clear()
         subtitleOffsetMs = 0L
@@ -2267,16 +2292,17 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    // Jika gagal memuat subtitle eksternal, pulihkan video tanpa subtitle eksternal
+                    Log.e(TAG, "Playback error: ${error.errorCodeName}", error)
                     if (externalSubtitleUri != null && !subtitleDisabledByUser) {
                         val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
                         externalSubtitleUri = null
                         externalSubtitleCues.clear()
                         subtitleOffsetMs = 0L
                         closeSubtitleSyncPanel()
+                        val causeMsg = error.cause?.message?.take(45) ?: error.errorCodeName
                         Toast.makeText(
                             this@MainActivity,
-                            "Subtitle gagal dimuat, melanjutkan video",
+                            "Subtitle gagal dimuat ($causeMsg), melanjutkan video",
                             Toast.LENGTH_SHORT
                         ).show()
                         currentChannel?.let {
@@ -2526,7 +2552,6 @@ class MainActivity : AppCompatActivity() {
         val isSwitchingChannel = currentChannel != channel
         currentChannel = channel
 
-        // Pastikan player diinisialisasi terlebih dahulu sebelum mengatur speed & track
         ensurePlayerInitialized()
         val exoPlayer = player ?: return
 
@@ -2567,6 +2592,7 @@ class MainActivity : AppCompatActivity() {
         setCenterControlsVisible(false)
 
         val httpFactory = DefaultHttpDataSource.Factory().apply {
+            setAllowCrossProtocolRedirects(true)
             val nonUaHeaders = channel.headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
             if (nonUaHeaders.isNotEmpty()) {
                 setDefaultRequestProperties(nonUaHeaders)
@@ -2575,7 +2601,6 @@ class MainActivity : AppCompatActivity() {
                 setUserAgent(it.value)
             }
         }
-        // Gunakan DefaultDataSource.Factory agar content://, file://, dan http(s):// semua didukung
         val unifiedDataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
 
         val mimeType = when {
@@ -2619,6 +2644,15 @@ class MainActivity : AppCompatActivity() {
         if (drmConfig != null) {
             mediaItemBuilder.setDrmConfiguration(drmConfig)
         }
+        if (!subtitleDisabledByUser && externalSubtitleUri != null) {
+            val subConfig = MediaItem.SubtitleConfiguration.Builder(externalSubtitleUri!!)
+                .setMimeType(externalSubtitleMime)
+                .setLanguage("und")
+                .setLabel("External Subtitle")
+                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                .build()
+            mediaItemBuilder.setSubtitleConfigurations(listOf(subConfig))
+        }
 
         val mediaSourceFactory = DefaultMediaSourceFactory(this)
             .setDataSourceFactory(unifiedDataSourceFactory)
@@ -2636,24 +2670,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         val baseSource = mediaSourceFactory.createMediaSource(mediaItemBuilder.build())
-        val finalSource = if (!subtitleDisabledByUser) {
-            externalSubtitleUri?.let { subUri ->
-                val subConfig = MediaItem.SubtitleConfiguration.Builder(subUri)
-                    .setMimeType(externalSubtitleMime)
-                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-                    .build()
-                val subSource = SingleSampleMediaSource.Factory(unifiedDataSourceFactory)
-                    .createMediaSource(subConfig, C.TIME_UNSET)
-                MergingMediaSource(baseSource, subSource)
-            } ?: baseSource
+        val sourceToPlay = if (subtitleOffsetMs != 0L) {
+            SubtitleOffsetMediaSource(baseSource, subtitleOffsetMs)
         } else {
             baseSource
-        }
-
-        val sourceToPlay = if (subtitleOffsetMs != 0L) {
-            SubtitleOffsetMediaSource(finalSource, subtitleOffsetMs)
-        } else {
-            finalSource
         }
 
         if (startPositionMs > 0L) {
