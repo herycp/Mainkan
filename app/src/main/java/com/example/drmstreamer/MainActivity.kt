@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -26,6 +28,7 @@ import android.os.SystemClock
 import android.text.InputType
 import android.text.TextUtils
 import android.util.Log
+import android.util.LruCache
 import android.util.Rational
 import android.view.GestureDetector
 import android.view.Gravity
@@ -36,6 +39,7 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -82,10 +86,13 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.TimeBar
 import com.example.drmstreamer.databinding.ActivityMainBinding
 import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -126,6 +133,17 @@ class MainActivity : AppCompatActivity() {
     private var externalSubtitleUri: Uri? = null
     private var subtitleDisabledByUser = false
     private var lastKnownPlaybackPositionMs: Long = 0L
+
+    // Cache & loader logo channel untuk playlist drawer
+    @Volatile
+    private var channelLogoByUrl: Map<String, String> = emptyMap()
+    @Volatile
+    private var channelLogoByIndex: Map<Int, String> = emptyMap()
+    private val logoExecutor = Executors.newFixedThreadPool(4)
+    private val inFlightLogoUrls = ConcurrentHashMap.newKeySet<String>()
+    private val logoBitmapCache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
 
     // Generation tokens untuk mencegah race condition background thread
     @Volatile
@@ -318,7 +336,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupSubtitleSyncPanel() {
-        // Deteksi sentuhan manual pada ScrollView agar auto-scroll tidak melawan pengguna
         (binding.subtitleCueListContainer.parent as? ScrollView)?.setOnTouchListener { _, event ->
             if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_MOVE) {
                 lastManualCueScrollElapsedMs = SystemClock.elapsedRealtime()
@@ -326,7 +343,6 @@ class MainActivity : AppCompatActivity() {
             false
         }
 
-        // Tambahkan deskripsi status presisi & bar kontrol mikro (-1ms / +1ms / -500ms / +500ms) ke panel sync
         val panelRoot = binding.subtitleSyncPanel
         val headerIdx = (0 until panelRoot.childCount).firstOrNull {
             panelRoot.getChildAt(it).id == binding.tvSubtitleSyncPos.id ||
@@ -342,7 +358,6 @@ class MainActivity : AppCompatActivity() {
         tvSyncStatusDesc = statusDesc
         panelRoot.addView(statusDesc, (headerIdx + 1).coerceAtMost(panelRoot.childCount))
 
-        // Bar tombol presisi: -500ms | -1ms | +1ms | +500ms
         val microBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -376,19 +391,16 @@ class MainActivity : AppCompatActivity() {
         }
         panelRoot.addView(microBar, (headerIdx + 2).coerceAtMost(panelRoot.childCount))
 
-        // Ketuk angka offset untuk mengetik nilai ms secara langsung (mis. 102643 atau -450)
         binding.tvSubtitleSyncOffset.isClickable = true
         binding.tvSubtitleSyncOffset.isFocusable = true
         binding.tvSubtitleSyncOffset.setOnClickListener {
             showManualOffsetInputDialog()
         }
 
-        // Tombol Close / X berfungsi sebagai Batalkan (mengembalikan offset awal sebelum sync dibuka)
         binding.btnSubSyncClose.setOnClickListener {
             closeSubtitleSyncPanel(revertChanges = true)
         }
 
-        // Tombol - dan + utama: langkah 10ms per klik, mendukung tekan-tahan (hold-to-repeat)
         attachHoldRepeater(binding.btnSubOffsetMinus, -10L)
         attachHoldRepeater(binding.btnSubOffsetPlus, 10L)
 
@@ -577,6 +589,8 @@ class MainActivity : AppCompatActivity() {
         playlistLoadGeneration++
         subtitleLoadGeneration++
         hudHandler.removeCallbacksAndMessages(null)
+        logoExecutor.shutdownNow()
+        logoBitmapCache.evictAll()
         releasePlayer()
         super.onDestroy()
     }
@@ -657,6 +671,195 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ============================================================
+    // Channel Logo Extraction & Async Loader
+    // ============================================================
+    private fun extractChannelLogosFromM3u(rawText: String) {
+        val byUrl = mutableMapOf<String, String>()
+        val byIdx = mutableMapOf<Int, String>()
+        val lines = rawText.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+        var pendingLogo: String? = null
+        var channelIndex = 0
+        val logoAttrRegex = Regex("""(?:tvg-logo|logo)\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+
+        for (rawLine in lines) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            if (line.startsWith("#EXTINF", ignoreCase = true)) {
+                pendingLogo = logoAttrRegex.find(line)?.groupValues?.get(1)?.trim()
+            } else if (line.startsWith("#EXTIMG", ignoreCase = true)) {
+                val imgVal = line.substringAfter(":", "").trim()
+                if (imgVal.isNotEmpty()) pendingLogo = imgVal
+            } else if (!line.startsWith("#")) {
+                if (!pendingLogo.isNullOrEmpty()) {
+                    byUrl[line] = pendingLogo
+                    byIdx[channelIndex] = pendingLogo
+                }
+                pendingLogo = null
+                channelIndex++
+            }
+        }
+        channelLogoByUrl = byUrl
+        channelLogoByIndex = byIdx
+    }
+
+    private fun resolveChannelLogoUrl(index: Int, ch: M3uChannel): String? {
+        val candidateNames = listOf("logoUrl", "tvgLogo", "logo", "icon")
+        for (name in candidateNames) {
+            val value = runCatching {
+                val getter = "get" + name.replaceFirstChar { it.uppercase(Locale.US) }
+                val m = ch.javaClass.methods.firstOrNull { it.name == getter && it.parameterCount == 0 }
+                if (m != null) {
+                    m.invoke(ch) as? String
+                } else {
+                    val f = ch.javaClass.declaredFields.firstOrNull { it.name == name }
+                    f?.isAccessible = true
+                    f?.get(ch) as? String
+                }
+            }.getOrNull()
+            if (!value.isNullOrBlank()) return value.trim()
+        }
+        return channelLogoByUrl[ch.streamUrl]?.takeIf { it.isNotBlank() }
+            ?: channelLogoByIndex[index]?.takeIf { it.isNotBlank() }
+    }
+
+    private fun loadChannelLogoInto(
+        imageView: ImageView,
+        fallbackIcon: View,
+        logoUrl: String?,
+        headers: Map<String, String>
+    ) {
+        if (logoUrl.isNullOrBlank()) {
+            imageView.tag = null
+            imageView.setImageDrawable(null)
+            imageView.visibility = View.GONE
+            fallbackIcon.visibility = View.VISIBLE
+            return
+        }
+
+        imageView.tag = logoUrl
+        val cached = logoBitmapCache.get(logoUrl)
+        if (cached != null && !cached.isRecycled) {
+            imageView.setImageBitmap(cached)
+            imageView.visibility = View.VISIBLE
+            fallbackIcon.visibility = View.GONE
+            return
+        }
+
+        imageView.setImageDrawable(null)
+        imageView.visibility = View.GONE
+        fallbackIcon.visibility = View.VISIBLE
+
+        if (!inFlightLogoUrls.add(logoUrl)) {
+            // Sedang diunduh oleh item lain; jadwalkan pengecekan cache singkat
+            hudHandler.postDelayed({
+                if (imageView.tag == logoUrl) {
+                    val ready = logoBitmapCache.get(logoUrl)
+                    if (ready != null && !ready.isRecycled) {
+                        imageView.setImageBitmap(ready)
+                        imageView.visibility = View.VISIBLE
+                        fallbackIcon.visibility = View.GONE
+                    }
+                }
+            }, 350L)
+            return
+        }
+
+        val reqW = dp(88).coerceAtLeast(1)
+        val reqH = dp(50).coerceAtLeast(1)
+
+        logoExecutor.execute {
+            var decoded: Bitmap? = null
+            try {
+                val bytes = downloadLogoBytes(logoUrl, headers)
+                if (bytes != null && bytes.isNotEmpty()) {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                        var sample = 1
+                        while ((bounds.outWidth / sample) > reqW * 2 || (bounds.outHeight / sample) > reqH * 2) {
+                            sample *= 2
+                        }
+                        val opts = BitmapFactory.Options().apply {
+                            inSampleSize = sample
+                            inPreferredConfig = Bitmap.Config.ARGB_8888
+                        }
+                        decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                    }
+                }
+                if (decoded != null) {
+                    logoBitmapCache.put(logoUrl, decoded)
+                }
+            } catch (_: Exception) {
+            } finally {
+                inFlightLogoUrls.remove(logoUrl)
+            }
+
+            val finalBitmap = decoded
+            if (finalBitmap != null && !isFinishing && !isDestroyed) {
+                runOnUiThread {
+                    if (imageView.tag == logoUrl) {
+                        imageView.setImageBitmap(finalBitmap)
+                        imageView.visibility = View.VISIBLE
+                        fallbackIcon.visibility = View.GONE
+                    }
+                }
+            }
+        }
+    }
+
+    private fun downloadLogoBytes(rawUrl: String, headers: Map<String, String>): ByteArray? {
+        val uri = Uri.parse(rawUrl)
+        val scheme = uri.scheme?.lowercase(Locale.US)
+        if (scheme == "content" || scheme == "file") {
+            return contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        }
+        if (scheme != "http" && scheme != "https") return null
+
+        var currentUrl = rawUrl
+        var redirects = 0
+        while (redirects < 5) {
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                instanceFollowRedirects = false
+                val ua = headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+                    ?: "Mozilla/5.0"
+                setRequestProperty("User-Agent", ua)
+                headers.forEach { (k, v) ->
+                    if (!k.equals("User-Agent", ignoreCase = true)) {
+                        setRequestProperty(k, v)
+                    }
+                }
+            }
+            try {
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val location = conn.getHeaderField("Location") ?: return null
+                    currentUrl = URL(URL(currentUrl), location).toString()
+                    redirects++
+                    continue
+                }
+                if (code !in 200..299) return null
+                return conn.inputStream.use { input ->
+                    val buffer = ByteArrayOutputStream()
+                    val data = ByteArray(8192)
+                    var n: Int
+                    var total = 0
+                    while (input.read(data).also { n = it } != -1) {
+                        total += n
+                        if (total > 2 * 1024 * 1024) return null // Batasi maks 2MB per logo
+                        buffer.write(data, 0, n)
+                    }
+                    buffer.toByteArray()
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }
+        return null
+    }
+
+    // ============================================================
     // Direct External Subtitle Rendering Engine (1ms precision)
     // ============================================================
     private fun scheduleSubtitleRenderLoop() {
@@ -678,7 +881,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         val videoPosMs = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
-        // effectiveCueStart = cue.startMs + subtitleOffsetMs => cueTime = videoPosMs - subtitleOffsetMs
         val targetSubTimeMs = videoPosMs - subtitleOffsetMs
 
         val matchingCues = findMatchingCuesAtTime(externalSubtitleCues, targetSubTimeMs)
@@ -708,7 +910,6 @@ class MainActivity : AppCompatActivity() {
         subTimeMs: Long
     ): List<SubtitleCueItem> {
         if (cues.isEmpty()) return emptyList()
-        // Binary search untuk mencari posisi awal kandidat secara cepat (O(log N))
         var low = 0
         var high = cues.size - 1
         var firstPossible = 0
@@ -721,7 +922,6 @@ class MainActivity : AppCompatActivity() {
                 high = mid - 1
             }
         }
-        // Mundur sedikit untuk menangkap cue dengan durasi panjang yang mulai lebih awal
         val scanStart = (firstPossible - 12).coerceAtLeast(0)
         val result = mutableListOf<SubtitleCueItem>()
         for (i in scanStart until cues.size) {
@@ -841,7 +1041,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ============================================================
-    // Multi-Format Subtitle Parser (.srt, .vtt, .ass, .ssa, .ttml, .dfxp, .xml, .sub, .sbv, .lrc)
+    // Multi-Format Subtitle Parser
     // ============================================================
     private fun parseAnySubtitle(rawInput: String): List<SubtitleCueItem> {
         val raw = rawInput.removePrefix("\uFEFF").trim()
@@ -933,7 +1133,6 @@ class MainActivity : AppCompatActivity() {
                     val startMs = parseAssTimestamp(parts[startIdx].trim())
                     val endMs = parseAssTimestamp(parts[endIdx].trim())
                     val rawDialogue = parts[textIdx]
-                    // Abaikan vektor gambar ASS ({\p1}...{\p0})
                     if (rawDialogue.contains(Regex("""\{\\p[1-9]\d*\}"""))) continue
                     val cleaned = rawDialogue
                         .replace(Regex("""\{[^}]*\}"""), "")
@@ -1151,7 +1350,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ============================================================
-    // Sync Cue List Builder & Active Cue Progress Bar (Gambar 1)
+    // Sync Cue List Builder & Active Cue Progress Bar
     // ============================================================
     private fun rebuildSubtitleCueList(
         cues: List<SubtitleCueItem>,
@@ -1212,15 +1411,10 @@ class MainActivity : AppCompatActivity() {
             topLine.addView(tvText)
             row.addView(topLine)
 
-            // Progress bar horizontal di bawah teks aktif (seperti di CloudStream / Gambar 1)
             val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
                 max = 1000
                 progress = 0
                 visibility = View.GONE
-                progressDrawable = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    setColor(0x33FFFFFF)
-                }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     dp(3)
@@ -1228,7 +1422,6 @@ class MainActivity : AppCompatActivity() {
                     topMargin = dp(4)
                 }
             }
-            // Styling bar putih terang di atas track abu-abu
             val bgClip = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(2).toFloat()
@@ -1279,7 +1472,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Perbarui progress bar cue yang sedang aktif setiap tick (30fps)
         if (activeHolder != null) {
             val dur = (activeHolder.cue.endMs - activeHolder.cue.startMs).coerceAtLeast(1L)
             val ratio = ((targetSubTimeMs - activeHolder.cue.startMs).toFloat() / dur.toFloat())
@@ -1320,7 +1512,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Auto-scroll agar baris aktif berada di tengah panel (jika pengguna tidak sedang scroll manual)
         val scrollView = binding.subtitleCueListContainer.parent as? ScrollView
         val nowElapsed = SystemClock.elapsedRealtime()
         if (activeHolder != null && scrollView != null &&
@@ -1417,7 +1608,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ============================================================
-    // Right-Side Playlist Drawer
+    // Right-Side Playlist Drawer (dengan Channel Logo)
     // ============================================================
     private fun openPlaylistDrawer() {
         if (loadedChannels.size <= 1) return
@@ -1486,9 +1677,18 @@ class MainActivity : AppCompatActivity() {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(4).toFloat()
-                    setColor(if (isSelected) 0xFF2A3B4C.toInt() else 0xFF242424.toInt())
+                    setColor(if (isSelected) 0xFF233242.toInt() else 0xFF1D222A.toInt())
                     setStroke(dp(1), if (isSelected) 0xFF66B2FF.toInt() else 0xFF3A3A3A.toInt())
                 }
+            }
+            val logoImageView = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setPadding(dp(6), dp(5), dp(6), dp(5))
+                visibility = View.GONE
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
             }
             val playIcon = TextView(this).apply {
                 text = "▶"
@@ -1513,8 +1713,12 @@ class MainActivity : AppCompatActivity() {
                     Gravity.TOP or Gravity.START
                 )
             }
+            thumb.addView(logoImageView)
             thumb.addView(playIcon)
             thumb.addView(idxBadge)
+
+            val logoUrl = resolveChannelLogoUrl(index, ch)
+            loadChannelLogoInto(logoImageView, playIcon, logoUrl, ch.headers)
 
             val textCol = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -1532,7 +1736,7 @@ class MainActivity : AppCompatActivity() {
             val drmTag = ch.drmScheme?.takeIf { it.isNotBlank() }?.uppercase()?.let { " • $it" } ?: ""
             val hostStr = runCatching { Uri.parse(ch.streamUrl).host }.getOrNull() ?: "Stream"
             val tvMeta = TextView(this).apply {
-                text = if (isSelected) "Sedang diputar • $groupStr$drmTag" else "$groupStr$drmTag • 24m"
+                text = if (isSelected) "Sedang diputar • $groupStr$drmTag" else "$groupStr$drmTag"
                 textSize = 11f
                 setTextColor(if (isSelected) 0xFF8AB4F8.toInt() else 0xFF999999.toInt())
                 maxLines = 1
@@ -1876,7 +2080,6 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
                 if (isSubtitleSyncPanelOpen) {
-                    // Tap tunggal saat Sync terbuka: toggle play/pause agar mudah mencocokkan suara & teks
                     val exo = player
                     if (exo != null) {
                         if (exo.isPlaying) {
@@ -1906,7 +2109,6 @@ class MainActivity : AppCompatActivity() {
         binding.playerView.setOnTouchListener { view, event ->
             val density = resources.displayMetrics.density.takeIf { it > 0f } ?: 2f
 
-            // Mode Gesture Slide Kanan/Kiri Presisi 1 ms saat Panel Sync terbuka
             if (isSubtitleSyncPanelOpen && !isScreenLocked) {
                 gestureDetector.onTouchEvent(event)
                 when (event.actionMasked) {
@@ -1923,7 +2125,6 @@ class MainActivity : AppCompatActivity() {
                             isSyncSliding = true
                         }
                         if (isSyncSliding) {
-                            // 1 dp = 1 ms untuk gerakan presisi <= 60dp; akselerasi halus di atas 60dp
                             val absDp = abs(dxDp)
                             val deltaMs = if (absDp <= 60f) {
                                 dxDp.roundToLong()
@@ -2590,7 +2791,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ============================================================
-    // Compact Subtitle Options Dialog (+ Subtitle Sync menu)
+    // Compact Subtitle Options Dialog (tanpa tulisan jenis sub)
     // ============================================================
     private fun showSubtitleOptionsDialog() {
         val dialog = Dialog(this)
@@ -2636,8 +2837,8 @@ class MainActivity : AppCompatActivity() {
 
         val items = listOf(
             "Embedded Subtitles",
-            "Local File (.srt, .vtt, .ass, .ssa, .ttml, .sub, .sbv, .lrc)",
-            "Online URL (.srt, .vtt, .ass, .ssa, .ttml, .sub, .sbv, .lrc)",
+            "Local File",
+            "Online URL",
             "Turn Off Subtitles"
         )
         val currentChecked = when {
@@ -2697,7 +2898,7 @@ class MainActivity : AppCompatActivity() {
             setDimAmount(0.25f)
             val baseW = binding.playerView.width.takeIf { it > 0 }
                 ?: resources.displayMetrics.widthPixels
-            val dialogW = minOf(dp(330), (baseW * 0.76f).toInt()).coerceAtLeast(dp(230))
+            val dialogW = minOf(dp(300), (baseW * 0.72f).toInt()).coerceAtLeast(dp(220))
             setLayout(dialogW, WindowManager.LayoutParams.WRAP_CONTENT)
         }
         dialog.show()
@@ -2848,7 +3049,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(title)
 
         val input = EditText(this).apply {
-            hint = "https://.../sub.srt / .vtt / .ass / .ttml"
+            hint = "https://..."
             setTextColor(Color.WHITE)
             setHintTextColor(0xFF888888.toInt())
             textSize = 13f
@@ -2920,7 +3121,6 @@ class MainActivity : AppCompatActivity() {
         lastRenderedExternalCueKey = ""
         subtitleOffsetMs = 0L
 
-        // Matikan track text internal ExoPlayer agar subtitle eksternal dirender langsung tanpa reload video
         player?.let { exo ->
             exo.trackSelectionParameters = exo.trackSelectionParameters
                 .buildUpon()
@@ -3033,7 +3233,6 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onCues(cueGroup: CueGroup) {
                     if (externalSubtitleUri != null && !subtitleDisabledByUser) {
-                        // Pastikan PlayerView tidak menghapus cue eksternal yang sedang aktif
                         renderExternalSubtitlesAtCurrentPosition(force = true)
                         return
                     }
@@ -3107,6 +3306,8 @@ class MainActivity : AppCompatActivity() {
         val uri = extractUriFromIntent(intent)
         if (uri == null) {
             playlistLoadGeneration++
+            channelLogoByUrl = emptyMap()
+            channelLogoByIndex = emptyMap()
             loadedChannels = listOf(defaultChannel)
             updatePlaylistActionVisibility(1)
             playChannel(defaultChannel)
@@ -3121,6 +3322,8 @@ class MainActivity : AppCompatActivity() {
             loadM3uFromUri(uri)
         } else if (unwrappedStream != null) {
             playlistLoadGeneration++
+            channelLogoByUrl = emptyMap()
+            channelLogoByIndex = emptyMap()
             val ch = M3uChannel(title = "Stream Intent", streamUrl = unwrappedStream)
             loadedChannels = listOf(ch)
             updatePlaylistActionVisibility(1)
@@ -3164,6 +3367,7 @@ class MainActivity : AppCompatActivity() {
             try {
                 val rawText = readTextFromUri(uri)
                 val channels = M3uParser.parse(rawText)
+                extractChannelLogosFromM3u(rawText)
                 if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@thread
                 runOnUiThread {
                     if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@runOnUiThread
@@ -3173,6 +3377,8 @@ class MainActivity : AppCompatActivity() {
                         updatePlaylistActionVisibility(channels.size)
                         playChannel(channels.first())
                     } else {
+                        channelLogoByUrl = emptyMap()
+                        channelLogoByIndex = emptyMap()
                         val direct = M3uChannel(title = "Stream", streamUrl = uri.toString())
                         loadedChannels = listOf(direct)
                         updatePlaylistActionVisibility(1)
@@ -3184,6 +3390,8 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@runOnUiThread
                     binding.loadingSpinner.visibility = View.GONE
+                    channelLogoByUrl = emptyMap()
+                    channelLogoByIndex = emptyMap()
                     val direct = M3uChannel(title = "Stream", streamUrl = uri.toString())
                     loadedChannels = listOf(direct)
                     updatePlaylistActionVisibility(1)
@@ -3201,6 +3409,7 @@ class MainActivity : AppCompatActivity() {
             try {
                 val rawText = readTextFromUri(uri)
                 val channels = M3uParser.parse(rawText)
+                extractChannelLogosFromM3u(rawText)
                 if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@thread
                 runOnUiThread {
                     if (isFinishing || isDestroyed || generation != playlistLoadGeneration) return@runOnUiThread
@@ -3288,7 +3497,6 @@ class MainActivity : AppCompatActivity() {
                 .build()
         }
 
-        // Jika subtitle eksternal aktif, biarkan track text ExoPlayer nonaktif agar dirender langsung
         val hasExternalSub = externalSubtitleUri != null && !subtitleDisabledByUser
         exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
             .buildUpon()
